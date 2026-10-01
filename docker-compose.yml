@@ -1,0 +1,153 @@
+name: pitwall
+
+x-py: &py
+  restart: unless-stopped
+  env_file: .env
+  depends_on:
+    kafka-init: { condition: service_completed_successfully }
+
+services:
+  # ---------- event backbone ----------
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+    ports: ["9094:9094"]
+    volumes: [kafka:/var/lib/kafka/data]
+    healthcheck:
+      test: /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null
+      interval: 5s
+      retries: 30
+
+  kafka-init:
+    image: apache/kafka:3.9.1
+    depends_on: { kafka: { condition: service_healthy } }
+    volumes: [./services/setup/topics.sh:/topics.sh:ro]
+    entrypoint: ["sh", "/topics.sh"]
+
+  kafka-ui:
+    image: kafbat/kafka-ui:latest
+    environment:
+      KAFKA_CLUSTERS_0_NAME: pitwall
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    ports: ["8080:8080"]
+    depends_on: { kafka: { condition: service_healthy } }
+
+  # ---------- ingestion ----------
+  replayer:
+    <<: *py
+    build: services/replayer
+    volumes: [./data:/data]
+
+  # ---------- processing ----------
+  spark-stream:
+    <<: *py
+    build: services/spark-stream
+    volumes: [spark-checkpoints:/checkpoints]
+    mem_limit: 2g
+
+  # ---------- AI ----------
+  ollama:  # profilo "ai": parte solo con `docker compose --profile ai up -d`
+    image: ollama/ollama:latest
+    profiles: [ai]
+    volumes: [ollama:/root/.ollama]
+    ports: ["11434:11434"]
+    environment: { OLLAMA_KEEP_ALIVE: "-1" }
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, count: all, capabilities: [gpu] }]
+    healthcheck:
+      test: ollama list > /dev/null
+      interval: 5s
+      retries: 20
+
+  ollama-pull:
+    image: ollama/ollama:latest
+    profiles: [ai]
+    env_file: .env
+    environment: { OLLAMA_HOST: "ollama:11434" }
+    depends_on: { ollama: { condition: service_healthy } }
+    entrypoint: ["sh", "-c", "ollama pull $$MODEL"]
+
+  commentator:
+    <<: *py
+    build: services/commentator
+    environment: { ROLE: commentary }
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+      ollama-pull: { condition: service_completed_successfully, required: false }  # senza LLM: fallback a template
+
+  engineer:
+    <<: *py
+    build: services/commentator
+    environment: { ROLE: engineer }
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+      ollama-pull: { condition: service_completed_successfully, required: false }  # senza LLM: fallback a template
+
+  # ---------- storage + visualization ----------
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    ports: ["9200:9200"]
+    volumes: [es:/usr/share/elasticsearch/data]
+    healthcheck:
+      test: curl -s localhost:9200/_cluster/health | grep -qv '"status":"red"'
+      interval: 5s
+      retries: 40
+
+  es-setup:
+    image: curlimages/curl:latest
+    depends_on: { elasticsearch: { condition: service_healthy } }
+    volumes: [./services/setup:/setup:ro]
+    entrypoint: ["sh", "/setup/es.sh"]
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.17.0
+    environment:
+      LS_JAVA_OPTS: -Xms256m -Xmx256m
+      XPACK_MONITORING_ENABLED: "false"
+    volumes: [./services/logstash/pipeline:/usr/share/logstash/pipeline:ro]
+    depends_on:
+      es-setup: { condition: service_completed_successfully }
+      kafka-init: { condition: service_completed_successfully }
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.17.0
+    environment: { ELASTICSEARCH_HOSTS: http://elasticsearch:9200 }
+    ports: ["5601:5601"]
+    depends_on: { elasticsearch: { condition: service_healthy } }
+    healthcheck:
+      test: curl -s localhost:5601/api/status | grep -q '"level":"available"'
+      interval: 10s
+      retries: 30
+
+  kibana-setup:
+    image: curlimages/curl:latest
+    depends_on: { kibana: { condition: service_healthy } }
+    volumes: [./services/setup:/setup:ro]
+    entrypoint: ["sh", "/setup/kibana.sh"]
+
+  # ---------- edge ----------
+  gateway:
+    <<: *py
+    build: { context: services, dockerfile: gateway/Dockerfile }
+    ports: ["3000:3000"]
+
+volumes: { kafka: {}, es: {}, ollama: {}, spark-checkpoints: {} }

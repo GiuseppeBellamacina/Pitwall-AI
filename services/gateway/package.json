@@ -1,0 +1,7 @@
+{
+  "name": "gateway",
+  "private": true,
+  "type": "module",
+  "dependencies": { "kafkajs": "^2.2.4" },
+  "devDependencies": { "@types/bun": "latest" }
+}
