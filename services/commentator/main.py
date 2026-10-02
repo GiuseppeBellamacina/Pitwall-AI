@@ -6,23 +6,27 @@
   (request-reply with a correlation id; a shared consumer group makes replicas competing consumers).
 
 Both roles rebuild the race state by re-reading f1.drivers, f1.insights, f1.events and
-f1.race_control from the beginning (event sourcing -> materialized view in `tools.STATE`).
+f1.race_control from the beginning (event sourcing -> materialized view in `tools.STATE`),
+keeping only the current session announced on f1.session (the state is reset at every race).
+The commentary role also announces lights out and the chequered flag.
 LLM calls go through a circuit breaker with a template fallback; poison messages go to f1.dlq.
 """
 import json, os, re, sys, time, uuid
 
-from confluent_kafka import Consumer, Producer
+from confluent_kafka import OFFSET_BEGINNING, Consumer, KafkaError, Producer, TopicPartition
 from ollama import Client
 
 import prompts, tools
 
 ROLE = os.getenv("ROLE", "commentary")
 KAFKA = os.getenv("KAFKA", "kafka:9092")
-SESSION = int(os.getenv("SESSION_KEY", "9590"))
 MODEL = os.getenv("MODEL", "qwen3:4b-instruct")
 EVERY = float(os.getenv("COMMENTARY_EVERY", "8"))  # min seconds between two commentary lines
 COMMENTARY_LLM = os.getenv("COMMENTARY_LLM", "false").lower() == "true"  # default: template commentary, LLM only for the engineer
-STATE_TOPICS = ["f1.drivers", "f1.insights", "f1.events", "f1.race_control"]
+STATE_TOPICS = ["f1.drivers", "f1.insights", "f1.events", "f1.race_control", "f1.session"]
+# Current session and the Kafka timestamp of each session's latest announcement (messages older than
+# it belong to a previous lap of the playlist). Driven by the race lifecycle on f1.session.
+SESSION = {"current": None, "started": {}}
 
 
 class Breaker:
@@ -94,7 +98,7 @@ def send(topic, key, value):
         key: Message key.
         value: Payload dict; `session_key` is added.
     """
-    producer.produce(topic, key=key, value=json.dumps({"session_key": SESSION, **value}))
+    producer.produce(topic, key=key, value=json.dumps({"session_key": SESSION["current"], **value}))
     producer.poll(0)
 
 
@@ -160,12 +164,64 @@ def answer(question: str) -> tuple[str, str]:
     return breaker.call(agent, lambda: (prompts.offline_answer(question), "template"))
 
 
+def preload_sessions() -> int:
+    """Read f1.session to its end: current session and announcement time of every session.
+
+    Done before consuming the state topics from the beginning, so their messages can be
+    filtered by session and playlist lap from the very first one.
+
+    Returns:
+        The Kafka timestamp of the last lifecycle event read (later ones are handled live).
+    """
+    c = Consumer({"bootstrap.servers": KAFKA, "group.id": f"{ROLE}-boot-{uuid.uuid4()}", "enable.auto.commit": False,
+                  "enable.partition.eof": True})
+    c.assign([TopicPartition("f1.session", 0, OFFSET_BEGINNING)])
+    until = -1
+    while True:
+        m = c.poll(2.0)
+        if m is None or (m.error() and m.error().code() == KafkaError._PARTITION_EOF):
+            break
+        if m.error():
+            continue
+        v, until = json.loads(m.value()), m.timestamp()[1]
+        if v.get("type") == "session_start":
+            SESSION.update(current=v["session_key"], card=v.get("card") or {})
+            SESSION["started"][v["session_key"]] = until
+    c.close()
+    return until
+
+
+def lifecycle(v: dict, ts: int) -> str | None:
+    """React to a live race lifecycle event: switch session on session_start.
+
+    Args:
+        v: f1.session event.
+        ts: Its Kafka timestamp.
+
+    Returns:
+        The commentary line to publish immediately (lights out, chequered flag), if any.
+    """
+    kind = v.get("type")
+    if kind == "session_start":
+        SESSION.update(current=v["session_key"], card=v.get("card") or {})
+        SESSION["started"][v["session_key"]] = ts
+        tools.reset()
+    elif v.get("session_key") != SESSION["current"]:
+        return None
+    if kind == "race_start":
+        return prompts.start_line(SESSION.get("card") or {})
+    if kind == "session_end":
+        return prompts.end_line(v.get("classification") or [])
+    return None
+
+
 def main():
     """Consume the state topics (and f1.questions for the engineer) forever.
 
     The state consumer uses a unique group id and reads from the earliest offset, so every
-    instance rebuilds the full materialized view; it never commits offsets.
+    instance rebuilds the full materialized view of the current session; it never commits offsets.
     """
+    preloaded = preload_sessions()
     conf = {"bootstrap.servers": KAFKA, "enable.auto.commit": False}
     state = Consumer({**conf, "group.id": f"{ROLE}-{uuid.uuid4()}", "auto.offset.reset": "earliest"})
     state.subscribe(STATE_TOPICS)
@@ -182,14 +238,25 @@ def main():
             if m.error():
                 continue
             try:
-                v = json.loads(m.value())
-                if v.get("session_key") != SESSION:
+                v, ts = json.loads(m.value()), m.timestamp()[1]
+                if m.topic() == "f1.session":
+                    if ts <= preloaded:  # already applied by preload_sessions
+                        continue
+                    if v.get("type") == "session_start":
+                        pending = []
+                    line = lifecycle(v, ts)
+                    if line and ROLE == "commentary":
+                        print(f"[lifecycle] {line}", flush=True)
+                        send("f1.commentary", "", {"date": None, "text": line, "source": "template", "events": []})
                     continue
+                s = v.get("session_key")
+                if s != SESSION["current"] or ts < SESSION["started"].get(s, 0):
+                    continue  # another session, or a previous lap of the playlist
                 events = tools.apply(m.topic(), v)
             except Exception as e:  # poison message: route to the DLQ, do not block the pipeline
                 send("f1.dlq", "", {"source": ROLE, "topic": m.topic(), "error": repr(e), "value": m.value().decode(errors="replace")})
                 continue
-            if ROLE == "commentary" and m.timestamp()[1] > started_ms - 5000:  # history replay: rebuild state, do not narrate
+            if ROLE == "commentary" and ts > started_ms - 5000:  # history replay: rebuild state, do not narrate
                 pending += events
         if ROLE == "commentary" and pending and time.time() - last > EVERY:
             narrate(pending)
@@ -230,6 +297,8 @@ def selftest():
     tools.apply("f1.insights", {"driver_number": 1, "pos": 2, "lap": 3, "date": "z", "gap": 0.5})
     assert prompts.describe({"type": "battle", "driver_number": 1, "interval": 0.5, "pos": 2}) == "Verstappen a 0.5s da Leclerc: duello in zona DRS per la P1"
     tools.apply("f1.drivers", {"driver_number": 3, "name_acronym": "RIC", "full_name": "Daniel RICCIARDO", "last_name": "Ricciardo", "team_name": "RB"})
+    assert prompts.end_line([{"last_name": "Leclerc", "driver_number": 16}, {"acronym": "PIA", "driver_number": 81}, {"driver_number": 4}]) == "Bandiera a scacchi! Vince Leclerc davanti a PIA e #4."
+    assert "Monaco" in prompts.start_line({"location": "Monaco", "meeting_name": "Monaco Grand Prix"})
     rc = prompts.race_control_it
     assert rc("FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 3 (RIC) - FORCING ANOTHER DRIVER OFF") == "5 secondi di penalità a Ricciardo"
     assert rc("CAR 3 (RIC) TIME 1:26.111 DELETED - TRACK LIMITS AT TURN 2 LAP 10 15:18:09") == "tempo cancellato a Ricciardo per track limits alla curva 2"

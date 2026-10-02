@@ -117,6 +117,34 @@ def race_control_it(message: str) -> str:
     return message
 
 
+def start_line(card: dict) -> str:
+    """Commentary line for lights out.
+
+    Args:
+        card: Race card from the session_start event.
+
+    Returns:
+        The Italian line.
+    """
+    return f"Semaforo verde a {card.get('location') or card.get('circuit')}, si parte!"
+
+
+def end_line(classification: list[dict]) -> str:
+    """Commentary line for the chequered flag.
+
+    Args:
+        classification: Final classification from the session_end event.
+
+    Returns:
+        The Italian line naming the winner and the podium.
+    """
+    names = [r.get("last_name") or r.get("acronym") or f"#{r['driver_number']}" for r in classification[:3]]
+    if not names:
+        return "Bandiera a scacchi: la gara è finita."
+    podium = f" davanti a {names[1]} e {names[2]}" if len(names) == 3 else ""
+    return f"Bandiera a scacchi! Vince {names[0]}{podium}."
+
+
 def template(events: list[dict]) -> str:
     """Build the commentary line without the LLM (default mode and circuit-breaker fallback).
 

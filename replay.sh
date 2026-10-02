@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Replays the race from the start on a Linux (or macOS) server. Same options as replay.ps1.
-#   ./replay.sh                       from the start, speed from .env
+# Replays the race playlist from the start on a Linux (or macOS) server. Same options as replay.ps1.
+#   ./replay.sh                       playlist from the start (RACES in .env), speed from .env
 #   ./replay.sh --speed 2             slower (1 = real time)
 #   ./replay.sh --start-at 20         skip the first 20 race minutes
-#   ./replay.sh --session 9515        another race (Imola 2024)
+#   ./replay.sh --session 9515        only Imola 2024, in a loop
+#   ./replay.sh --session 9523,9590,9515   back to the default playlist (Monaco, Monza, Imola)
 #   ./replay.sh --gpu --lite          same flags as start.sh
 #   ./replay.sh --list [YEAR]         list available races (default 2024) and which are cached
 set -euo pipefail
@@ -20,7 +21,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --speed) set_env SPEED "$2"; shift ;;
     --start-at) set_env START_AT_MIN "$2"; shift ;;
-    --session) set_env SESSION_KEY "$2"; shift ;;
+    --session) set_env RACES "$2"; shift ;;
     --gpu|--lite) start_flags+=("$1") ;;
     --list)
       year=${2:-2024}

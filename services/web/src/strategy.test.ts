@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Insight } from "./live";
-import { battles, neutralization, pitSim, predictedOrder } from "./strategy";
+import { battles, neutralization, pitSim, predictedOrder, redFlag } from "./strategy";
 
 const car = (n: number, pos: number, gap: number | null, interval: number | null, extra: Partial<Insight> = {}) =>
   ({ driver_number: n, pos, gap, interval, lap: 20, pace: 82, deg: 0, pits: 1, ...extra }) as Insight;
@@ -26,4 +26,10 @@ test("neutralization from race control", () => {
   expect(neutralization([{ message: "SAFETY CAR DEPLOYED" }])).toBe("sc");
   expect(neutralization([{ message: "VIRTUAL SAFETY CAR DEPLOYED" }, { message: "VIRTUAL SAFETY CAR ENDING" }])).toBeNull();
   expect(neutralization([{ message: "GREEN LIGHT - PIT EXIT OPEN" }, { message: "VIRTUAL SAFETY CAR DEPLOYED" }])).toBe("vsc");
+});
+
+test("red flag: from RED FLAG to the restart", () => {
+  const rc = (...m: string[]) => m.map((message) => ({ message }));
+  expect(redFlag(rc("SESSION STARTED", "RED FLAG", "ORDER FOR RESTART: 16, 81"))).toBe(true);
+  expect(redFlag(rc("RED FLAG", "SESSION STARTED", "STANDING START"))).toBe(false);
 });

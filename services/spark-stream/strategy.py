@@ -46,7 +46,7 @@ def degradation(laps):
         return None
     best = min(d for _, d in laps)
     clean = [(a, d) for a, d in laps if d < best * 1.07]
-    if len(clean) < 4:
+    if len(clean) < 4 or len({a for a, _ in clean}) < 2:  # constant tyre age (e.g. data gaps): no slope
         return None
     return round(statistics.linear_regression([a for a, _ in clean], [d for _, d in clean]).slope, 3)
 
@@ -148,4 +148,5 @@ if __name__ == "__main__":
     assert [json.loads(v)["type"] for t, _, v in out if t == "f1.events"] == ["battle"], out
     s, out = step(s, [{"type": "interval", "driver_number": 16, "date": "t51", "interval": 0.7, "gap_to_leader": 2.5}])
     assert [t for t, _, _ in out] == ["f1.insights"], out  # ongoing battle: no new event
+    assert degradation([(5, 80.0), (5, 80.2), (5, 80.1), (5, 80.3)]) is None  # constant tyre age: no slope, no crash
     print("selftest ok")

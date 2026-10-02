@@ -35,7 +35,10 @@ export default function Tower({ insights, drivers, selected, onSelect, raceLaps,
       <div className="tower-head" aria-hidden>
         <span>Pos</span><span>Pilota</span><span>{mode === "live" ? "Distacco" : "Variazione"}</span><span>Gomma</span><span>Ultimo giro</span><span>Pit</span>
       </div>
-      <ol className="tower-rows">
+      <ol className="tower-rows" aria-busy={live.length === 0}>
+        {live.length === 0 && Array.from({ length: 20 }, (_, i) => ( // skeleton until the first insights arrive
+          <li key={i}><div className="row skeleton" aria-hidden><span className="pos">{i + 1}</span><span className="bone" /></div></li>
+        ))}
         {order.map(({ r, pos, delta }) => {
           const d = drivers[r.driver_number];
           const sel = r.driver_number === selected;
@@ -61,7 +64,8 @@ export default function Tower({ insights, drivers, selected, onSelect, raceLaps,
         })}
       </ol>
       <p className="tower-foot">
-        {duels.length ? `${duels.length} ${duels.length === 1 ? "duello" : "duelli"} in zona DRS. ` : ""}Clicca un pilota per seguirlo in 3D.
+        {live.length === 0 ? "In attesa dei primi tempi dal server…" : null}
+        {live.length > 0 && duels.length ? `${duels.length} ${duels.length === 1 ? "duello" : "duelli"} in zona DRS. ` : ""}{live.length > 0 && "Clicca un pilota per seguirlo in 3D."}
       </p>
     </section>
   );

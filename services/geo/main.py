@@ -12,8 +12,9 @@ applies Cache-Aside on the same folder: the scene is built once, then served fro
 
 Endpoints: GET /health, /scene.json (503 while building), /satellite.jpg, /satellite-low.jpg, /buildings.glb.
 """
-import io, json, math, os, sys, threading, time
+import gzip, io, json, math, os, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 from pathlib import Path
 
 import httpx
@@ -21,7 +22,7 @@ import numpy as np
 from PIL import Image
 
 DATA = Path(os.getenv("DATA_DIR", "/data"))
-SESSION = os.getenv("SESSION_KEY", "9590")
+RACES = [x.strip() for x in os.getenv("RACES", "9523,9590,9515").split(",") if x.strip()]
 UA = {"User-Agent": "pitwall-tap-unict/1.0 (progetto universitario)"}
 OVERPASS = ["https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass-api.de/api/interpreter",
             "https://overpass.private.coffee/api/interpreter"]
@@ -31,7 +32,7 @@ ELEV = 2          # terrain height exaggeration; sent to the client so both use 
 GRID = 96         # terrain grid resolution
 ATTRIBUTION = "Tracciato © MultiViewer · mappa © OpenStreetMap contributors · rilievo Mapzen Terrarium · satellite © Esri, Maxar, Earthstar Geographics"
 
-state = {"scene": None, "error": None}
+state = {"scenes": {}, "errors": {}}  # per session: client payload bytes / error message
 
 
 # ---------- geometry ----------
@@ -355,7 +356,7 @@ def build(cache: Path):
         The scene dict: `circuit` (outline, corners, pit loss, lap length, race laps) and,
         when available, `geo`.
     """
-    session = json.loads((DATA / SESSION / "session.json").read_text())
+    session = json.loads((cache / "session.json").read_text())
     key, year = session["circuit_key"], session["year"]
     cache.mkdir(parents=True, exist_ok=True)
     mv = get(f"https://api.multiviewer.app/api/v1/circuits/{key}/{year}").json()
@@ -371,9 +372,28 @@ def build(cache: Path):
         scene["geo"] = georef(session, outline, circuit, cache)
     except Exception as e:
         print(f"geo unavailable: {e!r}", flush=True)
-    # 0.1-lap tolerance: the MultiViewer polyline cuts corners and is ~1% shorter than the real track
-    circuit["raceLaps"] = math.ceil(305_000 / circuit["lapMeters"] - 0.1)
+    circuit["raceLaps"] = race_laps(cache, circuit["lapMeters"])
     return scene
+
+
+def race_laps(cache: Path, lap_meters: float) -> int:
+    """Number of race laps: from the replayed race's lap data when cached, else the 305 km rule.
+
+    The data wins because the rule has exceptions (Monaco runs 78 laps, about 260 km).
+
+    Args:
+        cache: Session cache directory (laps.jsonl.gz is written by the replayer).
+        lap_meters: Track length in meters.
+
+    Returns:
+        The number of laps.
+    """
+    laps = cache / "laps.jsonl.gz"
+    if laps.exists():
+        with gzip.open(laps, "rt") as f:
+            return max((json.loads(line).get("lap_number") or 0) for line in f)
+    # 0.1-lap tolerance: the MultiViewer polyline cuts corners and is ~1% shorter than the real track
+    return math.ceil(305_000 / lap_meters - 0.1)
 
 
 def georef(session, outline, circuit, cache):
@@ -402,9 +422,22 @@ def georef(session, outline, circuit, cache):
     ways = overpass(f'way["highway"="raceway"](around:8000,{lat0},{lon0});out geom;', cache, "raceway")
     fr = Frame(lat0, lon0)
     lines = [(w.get("tags", {}).get("name"), fr.ll2m([g["lat"] for g in w["geometry"]], [g["lon"] for g in w["geometry"]])) for w in ways]
-    dst = np.concatenate([densify(l, 2.0) for _, l in lines])
-    err, fr.s, fr.R, fr.t, fr.m = icp(outline, dst)
-    print(f"alignment: median error {err:.1f} m, scale {fr.s:.4f} m/unit", flush=True)
+    race = np.concatenate([densify(l, 2.0) for _, l in lines])
+    err, fr.s, fr.R, fr.t, fr.m = icp(outline, race)
+    print(f"alignment on raceways: median error {err:.1f} m, scale {fr.s:.4f} m/unit", flush=True)
+    if err > 15:
+        # Street circuits (e.g. Monaco) are only partly tagged as raceway in OSM: the rest are public
+        # roads. Align on raceways + roads, then accept only if the raceway segments independently
+        # land on the aligned track (a dense road grid alone could match a wrong placement).
+        c_lat, c_lon = fr.m2ll(race.mean(0))
+        roads = overpass('way["highway"~"^(trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)$"]'
+                         f'(around:1800,{float(c_lat)},{float(c_lon)});out geom;', cache, "roads")
+        road_pts = [densify(fr.ll2m([g["lat"] for g in w["geometry"]], [g["lon"] for g in w["geometry"]]), 2.0) for w in roads]
+        err, fr.s, fr.R, fr.t, fr.m = icp(outline, np.concatenate([race, *road_pts]))
+        check = float(np.median(nearest(race, densify(fr.f2m(outline), 2.0))[1]))
+        print(f"alignment on raceways + {len(roads)} roads: median error {err:.1f} m, raceway check {check:.1f} m", flush=True)
+        if check > 15:
+            err = max(err, check)
     if err > 25:
         raise RuntimeError(f"unreliable alignment ({err:.0f} m)")
     circuit["lapMeters"] = round(np.linalg.norm(np.diff(fr.f2m(outline), axis=0), axis=1).sum())
@@ -584,7 +617,7 @@ def buildings_glb(geo: dict) -> bytes:
         for p in polys:
             if p.area < 1:
                 continue
-            m = trimesh.creation.extrude_polygon(p, b["h"])
+            m = trimesh.creation.extrude_polygon(p, max(b["h"], 3.0))  # some OSM tags say height=0
             m.apply_transform(to_world)
             m.apply_translation([0, base, 0])
             parts.append(m)
@@ -644,51 +677,61 @@ def client_payload(scene: dict, cache: Path) -> bytes:
             img = Image.open(cache / "satellite.jpg")
             img.thumbnail((2048, 2048))
             img.save(low, quality=82)
-        version = int(glb.stat().st_mtime)
+        q = f"session={cache.name}&v={int(glb.stat().st_mtime)}"  # session selects the race, v busts caches
         geo = {k: v for k, v in geo.items() if k not in ("buildings", "woods")}
-        geo.update(elev=ELEV, trees=tree_spots(scene["geo"]), buildingsUrl=f"/api/buildings.glb?v={version}",
-                   satellite=f"/api/satellite.jpg?v={version}", satelliteLow=f"/api/satellite-low.jpg?v={version}")
+        geo.update(elev=ELEV, trees=tree_spots(scene["geo"]), buildingsUrl=f"/api/buildings.glb?{q}",
+                   satellite=f"/api/satellite.jpg?{q}", satelliteLow=f"/api/satellite-low.jpg?{q}")
     return json.dumps({**scene, "geo": geo} if geo else scene).encode()
 
 
 def worker():
-    """Build the scene in the background (Cache-Aside) and load the client payload into `state`.
+    """Build every race's scene in the background (Cache-Aside) and load the client payloads.
 
-    The scene is built only if scene.json is missing, written via a temporary file and an
-    atomic rename. Failures are stored in `state["error"]`.
+    A scene is built only if its scene.json is missing (the replayer must have downloaded the
+    race first: geo waits for session.json), written via a temporary file and an atomic rename.
+    Failures are stored per session in `state["errors"]`.
     """
-    cache = DATA / SESSION
-    f = cache / "scene.json"
-    try:
-        if not f.exists():
-            print("building the scene…", flush=True)
-            f.parent.mkdir(parents=True, exist_ok=True)
-            tmp = f.with_suffix(".tmp")
-            tmp.write_text(json.dumps(build(cache)))
-            tmp.rename(f)
-        state["scene"] = client_payload(json.loads(f.read_text()), cache)
-        print(f"scene ready ({len(state['scene']) // 1024} KB)", flush=True)
-    except Exception as e:
-        state["error"] = repr(e)
-        print(f"scene unavailable: {e!r}", flush=True)
+    for session in RACES:
+        cache = DATA / session
+        f = cache / "scene.json"
+        try:
+            while not (cache / "session.json").exists():  # the replayer downloads the race metadata
+                time.sleep(5)
+            if not f.exists():
+                print(f"[{session}] building the scene…", flush=True)
+                tmp = f.with_suffix(".tmp")
+                tmp.write_text(json.dumps(build(cache)))
+                tmp.rename(f)
+            state["scenes"][session] = client_payload(json.loads(f.read_text()), cache)
+            print(f"[{session}] scene ready ({len(state['scenes'][session]) // 1024} KB)", flush=True)
+        except Exception as e:
+            state["errors"][session] = repr(e)
+            print(f"[{session}] scene unavailable: {e!r}", flush=True)
 
 
 class Handler(BaseHTTPRequestHandler):
     """HTTP handler serving the health check, the scene and the satellite image."""
 
     def do_GET(self):
-        """Serve /health, /scene.json (503 while building, 404 on failure) and /satellite.jpg."""
-        cache = DATA / SESSION
-        if self.path == "/health":
+        """Serve /health, /scene.json?session=K (503 while building, 404 on failure) and the assets.
+
+        `session` defaults to the first race of the playlist; `v` is only a cache-busting version.
+        """
+        url = urlparse(self.path)
+        session = parse_qs(url.query).get("session", [RACES[0]])[0]
+        if url.path == "/health":
             return self.reply(200, b"ok", "text/plain")
-        if self.path == "/scene.json":
-            if state["scene"]:
-                return self.reply(200, state["scene"], "application/json")
-            return self.reply(503 if not state["error"] else 404, json.dumps({"error": state["error"] or "building"}).encode(), "application/json")
+        if session not in RACES:
+            return self.reply(404, b"unknown session", "text/plain")
+        if url.path == "/scene.json":
+            if session in state["scenes"]:
+                return self.reply(200, state["scenes"][session], "application/json")
+            err = state["errors"].get(session)
+            return self.reply(404 if err else 503, json.dumps({"error": err or "building"}).encode(), "application/json")
         assets = {"/satellite.jpg": "image/jpeg", "/satellite-low.jpg": "image/jpeg", "/buildings.glb": "model/gltf-binary"}
-        path = self.path.split("?")[0]  # ?v=... is only a cache-busting version
-        if path in assets and (cache / path[1:]).exists():
-            return self.reply(200, (cache / path[1:]).read_bytes(), assets[path])
+        file = DATA / session / url.path[1:]
+        if url.path in assets and file.exists():
+            return self.reply(200, file.read_bytes(), assets[url.path])
         self.reply(404, b"not found", "text/plain")
 
     def reply(self, code, body, ctype):

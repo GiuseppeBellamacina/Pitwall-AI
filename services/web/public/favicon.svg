@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- PitWall: the pit board (yellow, skewed like the logo) with a "P", over a chequered strip -->
+  <rect width="64" height="64" rx="14" fill="#1a1e23"/>
+  <g transform="translate(8 0) skewX(-8)">
+    <rect x="11" y="10" width="42" height="34" rx="4" fill="#ffd400"/>
+    <path fill="#1a1500" fill-rule="evenodd" d="M24 16H36.5A8.5 8.5 0 0 1 36.5 33H31V39H24ZM31 22V27H36A2.5 2.5 0 0 0 36 22Z"/>
+    <g fill="#ecebe4">
+      <rect x="11" y="48" width="7" height="4"/><rect x="25" y="48" width="7" height="4"/><rect x="39" y="48" width="7" height="4"/>
+      <rect x="18" y="52" width="7" height="4"/><rect x="32" y="52" width="7" height="4"/><rect x="46" y="52" width="7" height="4"/>
+    </g>
+  </g>
+</svg>

@@ -9,6 +9,11 @@ from collections import deque
 STATE = {"drivers": {}, "cars": {}, "race_control": deque(maxlen=8), "best": None}
 
 
+def reset():
+    """Empty the materialized view: a new session (race) is starting."""
+    STATE.update(drivers={}, cars={}, race_control=deque(maxlen=8), best=None)
+
+
 def apply(topic: str, v: dict) -> list[dict]:
     """Fold one Kafka message into STATE.
 

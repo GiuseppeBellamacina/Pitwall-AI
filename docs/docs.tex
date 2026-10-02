@@ -40,7 +40,7 @@
 
 \begin{abstract}
 PitWall AI \`e un \emph{race engineer} di Formula 1 basato su intelligenza artificiale, interamente locale e in tempo reale.
-Il sistema rigioca un Gran Premio reale a partire dai dati pubblici di OpenF1 dentro una pipeline a microservizi orchestrata con Docker.
+Il sistema rigioca in ciclo continuo una playlist di Gran Premi reali, a partire dai dati pubblici di OpenF1, dentro una pipeline a microservizi orchestrata con Docker: come in una diretta televisiva, ogni gara ha la scheda di presentazione, il semaforo di partenza, la bandiera a scacchi e la schermata del vincitore, senza riavviare alcun servizio tra una gara e l'altra.
 Apache Kafka fa da spina dorsale degli eventi. Spark Structured Streaming calcola la strategia di gara: distacchi, degrado gomme, finestre di undercut, duelli e probabilit\`a di sosta.
 Un servizio di telecronaca e un agente LLM con \emph{tool calling} commentano la gara e rispondono alle domande; un servizio di sintesi vocale d\`a voce alla telecronaca.
 La gara viene mostrata in un ambiente 3D che ricostruisce il luogo reale del circuito, combinando foto satellitari, rilievo, edifici e boschi di OpenStreetMap, georeferenziati sulla telemetria con un errore di circa due metri.
@@ -111,12 +111,12 @@ Codice, commenti, docstring, log, script e documenti Markdown sono in inglese. C
 \draw[arr] (logstash) -- (es);
 \draw[arr] (es) -- (kibana);
 \end{tikzpicture}}
-\caption{Componenti principali e flussi di dati. Tutti i servizi comunicano attraverso Kafka. Le sole eccezioni sono le chiamate HTTP del gateway: proxy verso \code{geo} (scena) e \code{tts} (audio), e query su Elasticsearch per lo storico dei giri.}
+\caption{Componenti principali e flussi di dati. Tutti i servizi comunicano attraverso Kafka. Le sole eccezioni sono le chiamate HTTP del gateway: proxy verso \code{geo} (scena) e \code{tts} (audio), e query su Elasticsearch per lo storico dei giri. Il replayer annuncia anche il ciclo di vita di ogni gara sul topic di controllo \topic{f1.session}, seguito dagli altri servizi.}
 \end{figure}
 
 Il flusso logico \`e una catena di \emph{pipes and filters}:
 \begin{enumerate}
-  \item il \textbf{replayer} legge la gara dalla cache locale e la pubblica su Kafka rispettando i tempi reali (moltiplicati per \code{SPEED});
+  \item il \textbf{replayer} legge le gare dalla cache locale e le pubblica su Kafka una dopo l'altra, rispettando i tempi reali (moltiplicati per \code{SPEED}), e annuncia le fasi di ogni gara sul topic di controllo \topic{f1.session} (sezione~\ref{sec:ciclo});
   \item \textbf{spark-stream} trasforma il flusso grezzo in \emph{insights} per pilota ed \emph{eventi} di gara;
   \item \textbf{commentator} ed \textbf{engineer} mantengono una vista materializzata della gara e producono telecronaca e risposte;
   \item \textbf{tts} trasforma la telecronaca in audio;
@@ -133,17 +133,17 @@ Il flusso logico \`e una catena di \emph{pipes and filters}:
 \code{kafka} & Apache Kafka 3.9, KRaft & Broker degli eventi, senza ZooKeeper.\\
 \code{kafka-init} (job) & script \code{kafka-topics.sh} & Crea i topic con partizioni e policy esplicite.\\
 \code{kafka-ui} & kafbat/kafka-ui & Ispezione di topic, messaggi e consumer lag.\\
-\code{replayer} & Python, \code{httpx}, \code{confluent-kafka} & Download, cache, normalizzazione e replay della gara.\\
-\code{geo} & Python, NumPy, Pillow & Georeferenziazione e costruzione della scena 3D.\\
-\code{spark-stream} & PySpark 4 Structured Streaming & Finestre temporali e stato per pilota.\\
+\code{replayer} & Python, \code{httpx}, \code{confluent-kafka} & Download, cache, normalizzazione e replay della playlist; conduce il ciclo di vita delle gare.\\
+\code{geo} & Python, NumPy, Pillow & Georeferenziazione e costruzione della scena 3D di ogni circuito.\\
+\code{spark-stream} & PySpark 4 Structured Streaming, \code{confluent-kafka} & Finestre temporali e stato per pilota; riavvia le query a ogni gara.\\
 \code{commentator} & Python, client Ollama & Telecronaca (\code{ROLE=commentary}).\\
 \code{engineer} & stessa immagine & Agent con tool calling (\code{ROLE=engineer}).\\
 \code{tts} & Piper (CPU) o Chatterbox (GPU) & Sintesi vocale della telecronaca.\\
-\code{logstash} & Logstash 8.17 & Sink dichiarativo Kafka $\rightarrow$ Elasticsearch.\\
+\code{logstash} & Logstash 8.17 & Sink dichiarativo Kafka $\rightarrow$ Elasticsearch, indici giornalieri.\\
 \code{elasticsearch} & Elasticsearch 8.17 & Archivio storico interrogabile.\\
-\code{es-setup} (job) & curl & Index template \code{f1-*}.\\
+\code{es-setup} (job) & curl & Index template \code{f1-*} e policy ILM \code{f1-retention}.\\
 \code{kibana} & Kibana 8.17 & Dashboard ed esplorazione.\\
-\code{kibana-setup} (job) & curl & Data view \code{f1-*}.\\
+\code{kibana-setup} (job) & curl & Data view \code{f1-<topic>-*}.\\
 \code{gateway} & Bun, kafkajs & Backend-for-frontend; serve anche la UI.\\
 \code{ollama} (GPU) & Ollama & LLM locale.\\
 \code{ollama-pull} (GPU, job) & Ollama & Scarica il modello configurato.\\
@@ -173,18 +173,22 @@ Il file \code{docker-compose.gpu.yml} \`e un \emph{override} che contiene solo i
 \topic{f1.questions} & gateway & Domande al race engineer, con \emph{correlation id}.\\
 \topic{f1.answers} & engineer & Risposte, con lo stesso id della domanda.\\
 \topic{f1.dlq} & vari & \emph{Dead letter queue}: messaggi non elaborabili.\\
+\topic{f1.session} & replayer, spark-stream & Topic di controllo: ciclo di vita della gara (\code{session\_start}, \code{processor\_ready}, \code{race\_start}, \code{session\_end}); una partizione.\\
 \bottomrule
 \end{longtable}
 
-Tutti i topic hanno 3 partizioni (tranne \topic{f1.drivers}) e i messaggi relativi a un pilota usano come chiave il numero di gara: l'ordine degli eventi di uno stesso pilota \`e quindi garantito all'interno della partizione.
-Ogni messaggio contiene \code{session\_key}: i consumer ignorano gli eventi di sessioni diverse da quella configurata.
+Tutti i topic hanno 3 partizioni (tranne \topic{f1.drivers} e \topic{f1.session}) e i messaggi relativi a un pilota usano come chiave il numero di gara: l'ordine degli eventi di uno stesso pilota \`e quindi garantito all'interno della partizione.
+Kafka ordina i messaggi solo dentro una partizione. Per questo i topic che descrivono la gara nel suo insieme (\topic{f1.race\_control}, \topic{f1.weather}, \topic{f1.session}) usano un'unica chiave costante: tutta la sequenza sta in una partizione e viene riletta nell'ordine giusto, condizione necessaria per stabilire l'ultimo messaggio o lo stato di safety car.
+Ogni messaggio contiene \code{session\_key}. La sessione corrente non \`e pi\`u una configurazione fissa: i consumer la ricavano dall'ultimo \code{session\_start} su \topic{f1.session} e ignorano i messaggi di altre sessioni, oppure della stessa sessione ma precedenti al suo ultimo annuncio (un giro precedente della playlist).
+
+\paragraph{Retention.} La playlist gira all'infinito, quindi lo spazio su disco va limitato. I topic ad alta frequenza (\topic{f1.location}, \topic{f1.telemetry}, \topic{f1.telemetry.agg}) conservano 1 ora di dati, con segmenti da 10 minuti perch\'e Kafka cancella solo segmenti chiusi; gli altri conservano 1 giorno; \topic{f1.drivers} resta \emph{compacted}.
 
 %=====================================================================
 \section{Ingestion: il replayer}
 %=====================================================================
 
 \subsection{Fonte dati e cache}
-OpenF1 espone gratuitamente i dati storici dal 2023 in poi; i dati live richiedono un abbonamento. Durante una sessione live, inoltre, OpenF1 blocca \emph{tutte} le richieste non autenticate, comprese quelle allo storico. Per questo il replayer lavora sempre da una cache locale in \code{data/<session\_key>/}:
+OpenF1 espone gratuitamente i dati storici dal 2023 in poi; i dati live richiedono un abbonamento. Durante una sessione live, inoltre, OpenF1 blocca \emph{tutte} le richieste non autenticate, comprese quelle allo storico. Per questo il replayer lavora sempre da una cache locale in \code{data/<session\_key>/}. All'avvio scarica tutte le gare della playlist \code{RACES} (di default 9523, 9590, 9515: Monaco, Monza e Imola 2024), compresi i metadati del weekend (\code{meeting.json}) per il nome del Gran Premio:
 \begin{itemize}
   \item gli endpoint piccoli (giri, stint, soste, distacchi, posizioni, direzione gara, meteo, piloti) vengono scaricati in una richiesta ciascuno;
   \item posizioni e telemetria, circa 700\,000 righe per una gara, vengono scaricate a \emph{chunk} temporali di 5 minuti per tutti i piloti insieme;
@@ -209,14 +213,53 @@ Il replay pubblica ogni evento all'istante
 \[
   t_\text{wall} = t_0 + \frac{d - d_0}{\texttt{SPEED}},
 \]
-dove $d$ \`e la data dell'evento e $d_0$ quella del primo evento riprodotto.
-Con \code{START\_AT\_MIN} gli eventi precedenti vengono pubblicati subito (\emph{fast-forward}): lo stato di gara si costruisce comunque, mentre posizioni e telemetria vengono saltate.
+dove $d$ \`e la data dell'evento e $d_0$ quella del primo evento riprodotto, cio\`e lo spegnimento dei semafori (il messaggio \emph{SESSION STARTED} della direzione gara, che segue il giro di formazione), pi\`u gli eventuali \code{START\_AT\_MIN} minuti.
+Gli eventi precedenti, pi\`u quelli dei primi \code{START\_AT\_MIN} minuti, vengono pubblicati subito (\emph{fast-forward}): lo stato di gara (griglia, gomme) si costruisce comunque, mentre posizioni e telemetria vengono saltate.
+Il replay di una gara si ferma due minuti di tempo di gara dopo la bandiera a scacchi, saltando il giro di rientro.
+
+%=====================================================================
+\section{Ciclo di vita della gara}\label{sec:ciclo}
+%=====================================================================
+
+Le gare della playlist si susseguono all'infinito e nessun servizio viene riavviato tra una gara e l'altra. Il replayer non chiama gli altri servizi: annuncia le fasi della gara sul topic di controllo \topic{f1.session}, e ogni servizio reagisce per conto proprio (\emph{coreografia} di eventi). Il topic ha una sola partizione, quindi gli eventi hanno un ordine totale, e una retention di un giorno.
+
+\begin{longtable}{@{}p{3.2cm}p{2.4cm}p{9.4cm}@{}}
+\toprule
+\textbf{Evento} & \textbf{Produttore} & \textbf{Contenuto ed effetto}\\
+\midrule\endhead
+\code{session\_start} & replayer & Chiave della sessione, scheda della gara (nome del Gran Premio e nome ufficiale, circuito, localit\`a, paese, orario UTC dello spegnimento dei semafori, fuso orario, giri, anno, meteo alla partenza) e secondi al via (\code{start\_in}). Spark riavvia le query, commentator, engineer e gateway azzerano le viste, la UI mostra la scheda della gara.\\
+\code{processor\_ready} & spark-stream & \emph{Handshake}: le query sono ripartite per quella sessione. Il replayer lo attende al massimo 90\,s, poi parte comunque.\\
+\code{race\_start} & replayer & Spegnimento dei semafori: la UI spegne le luci, la telecronaca annuncia il via.\\
+\code{session\_end} & replayer & Classifica finale (dalle ultime posizioni), giro pi\`u veloce, scheda della gara successiva e secondi all'inizio (\code{next\_in}): bandiera a scacchi e schermata del vincitore.\\
+\bottomrule
+\end{longtable}
+
+Per ogni gara il replayer esegue questa sequenza:
+\begin{enumerate}
+  \item pubblica \code{session\_start} e l'anagrafica dei piloti;
+  \item attende \code{processor\_ready} da spark-stream;
+  \item pubblica in \emph{fast-forward} lo stato precedente al via, saltando posizioni e telemetria: durante il conto alla rovescia la classifica mostra gi\`a la griglia;
+  \item allo scadere di \code{PRE\_START} secondi (default 30) dall'annuncio pubblica \code{race\_start};
+  \item rigioca la gara a velocit\`a \code{SPEED}, fino alla bandiera a scacchi pi\`u due minuti di tempo di gara; le sospensioni per bandiera rossa sono mandate avanti veloce, tenendo 30 secondi a ogni estremo (a Monaco 2024 la gara rest\`o ferma 39 minuti e l'interfaccia sembrava bloccata);
+  \item pubblica \code{session\_end}, attende \code{INTERMISSION} secondi (default 45, la schermata del vincitore) e passa alla gara successiva; dopo l'ultima ricomincia dalla prima.
+\end{enumerate}
+
+\paragraph{Come reagiscono i servizi.}
+\begin{itemize}
+  \item \textbf{spark-stream} riavvia le query con un checkpoint nuovo, leggendo dall'istante dell'annuncio (sezione~\ref{sec:spark-ckpt}).
+  \item \textbf{commentator} ed \textbf{engineer} leggono \topic{f1.session} fino alla fine prima degli altri topic, tengono solo la sessione corrente, azzerano la vista materializzata a ogni \code{session\_start} e marcano i propri messaggi con la sessione.
+  \item Il \textbf{gateway} legge anch'esso \topic{f1.session} prima del consumer principale, tiene una vista per sessione (le ultime tre) e scarta i messaggi di una sessione precedenti al suo ultimo \code{session\_start}: appartengono a un giro precedente della playlist, ancora presenti in Kafka.
+  \item \textbf{geo} costruisce in anticipo le scene di tutte le gare della playlist e le serve per sessione.
+  \item La \textbf{UI} segue la fase (\emph{idle}, \emph{prestart}, \emph{racing}, \emph{finished}) e mostra scheda, semafori, bandiera e vincitore.
+\end{itemize}
+
+\paragraph{Retention in Elasticsearch.} Logstash scrive su indici giornalieri \code{f1-<topic>-AAAA.MM.gg}; \code{@timestamp} \`e l'istante di ingestione, cos\`i l'indice e la sua scadenza seguono l'orologio reale, mentre il tempo di gara resta nel campo \code{date}. La policy ILM \code{f1-retention}, creata da \code{es-setup} e agganciata dall'index template, cancella gli indici dopo due giorni. Kibana ha una data view \code{f1-<topic>-*} per topic.
 
 %=====================================================================
 \section{Elaborazione: spark-stream}
 %=====================================================================
 
-Il job PySpark contiene due query streaming che leggono da Kafka e scrivono su Kafka, con trigger ogni 2 secondi e checkpoint in \code{/checkpoints/<session\_key>}.
+Il job PySpark contiene due query streaming che leggono da Kafka e scrivono su Kafka, con trigger ogni 2 secondi e un checkpoint per gara in \code{/checkpoints/<sessione>-<timestamp>}. Le query appartengono a una classe \code{Processor} che segue \topic{f1.session}.
 
 \subsection{Finestre sulla telemetria}
 La telemetria viene aggregata per pilota su finestre di 10 secondi in \emph{event time}, con un watermark di 5 secondi: velocit\`a media e massima, acceleratore medio, frazione di tempo in frenata, frazione con DRS aperto. Il risultato va su \topic{f1.telemetry.agg} ed \`e usato da Kibana.
@@ -229,7 +272,7 @@ Per ogni pilota vengono calcolati:
 \begin{description}
   \item[Et\`a gomma] $a = a_0 + (\text{giro} - \text{giro}_\text{inizio stint} + 1)$.
   \item[Passo] media degli ultimi 5 giri puliti dello stint.
-  \item[Degrado] pendenza $\beta$ della regressione lineare del tempo sul giro rispetto all'et\`a della gomma (\code{statistics.linear\_regression}). Usa almeno 4 giri ed esclude il primo giro (partenza da fermo), i giri di uscita dai box e i giri pi\`u lenti del 7\% rispetto al migliore (traffico, safety car).
+  \item[Degrado] pendenza $\beta$ della regressione lineare del tempo sul giro rispetto all'et\`a della gomma (\code{statistics.linear\_regression}). Usa almeno 4 giri ed esclude il primo giro (partenza da fermo), i giri di uscita dai box e i giri pi\`u lenti del 7\% rispetto al migliore (traffico, safety car). Se i giri rimasti hanno tutti la stessa et\`a della gomma (per esempio per buchi nei dati) la pendenza non \`e definita e non viene calcolata: prima la regressione sollevava un'eccezione (``x is constant'') e faceva fallire la query.
   \item[Probabilit\`a di sosta] logistica sulla vita attesa della mescola $L$ (SOFT 20, MEDIUM 30, HARD 42, INTERMEDIATE 30, WET 40 giri):
   \[
     p_\text{pit} = \sigma\!\left(\frac{a - L}{4} + 8\,\max(\beta,0)\right),\qquad \sigma(z)=\frac{1}{1+e^{-z}}.
@@ -241,21 +284,30 @@ Per ogni pilota vengono calcolati:
 Gli eventi (\code{overtake}, \code{pit}, \code{new\_tyres}, \code{battle}, \code{undercut\_window}, \code{tyres\_dropping}) vengono emessi solo sul \emph{fronte} di una condizione, cio\`e quando passa da falsa a vera: un duello che continua non genera nuovi eventi.
 Le righe malformate (per esempio senza \code{driver\_number}) finiscono nella dead letter queue invece di bloccare la query.
 
-\subsection{Checkpoint e replay}
-Il checkpoint \`e legato alla sessione. Se il replay ricomincia da capo con lo stesso checkpoint, il tempo degli eventi torna indietro: il watermark scarterebbe i dati e lo stato per pilota risulterebbe incoerente. Per questo \code{stop.ps1} e \code{replay.ps1} azzerano sempre i volumi di Kafka, dei checkpoint e di Elasticsearch.
+\subsection{Checkpoint e cambio di gara}\label{sec:spark-ckpt}
+Il checkpoint \`e legato alla gara. Le gare della playlist si ripetono e le loro date tornano indietro: con lo stesso checkpoint il watermark scarterebbe i dati come tardivi e lo stato per pilota risulterebbe incoerente.
+Per questo, a ogni \code{session\_start}, il \code{Processor}:
+\begin{enumerate}
+  \item ferma le due query e cancella i checkpoint precedenti;
+  \item le riavvia con un checkpoint nuovo, \code{/checkpoints/<sessione>-<timestamp>};
+  \item le fa leggere da Kafka a partire dall'istante dell'annuncio (\code{startingTimestamp}, con \code{startingOffsetsByTimestampStrategy=latest}) e solo le righe di quella sessione; \code{failOnDataLoss=false} perch\'e durante il ciclo la retention cancella i segmenti vecchi;
+  \item pubblica \code{processor\_ready} su \topic{f1.session}.
+\end{enumerate}
+La JVM di Spark resta sempre attiva: il suo avvio \`e la parte lenta. Se una query si interrompe per errore viene riavviata con la stessa sessione, senza un nuovo annuncio.
 
 %=====================================================================
 \section{Intelligenza artificiale}
 %=====================================================================
 
 \subsection{Vista materializzata condivisa}
-Commentator ed engineer sono la stessa immagine con due ruoli. All'avvio rileggono dall'inizio i topic \topic{f1.drivers}, \topic{f1.insights}, \topic{f1.events} e \topic{f1.race\_control} con un consumer group privato, ricostruendo lo stato della gara in memoria (\emph{event sourcing}). Il commentator racconta solo gli eventi pubblicati dopo il proprio avvio.
+Commentator ed engineer sono la stessa immagine con due ruoli. All'avvio rileggono dall'inizio i topic \topic{f1.drivers}, \topic{f1.insights}, \topic{f1.events} e \topic{f1.race\_control} con un consumer group privato, ricostruendo lo stato della gara in memoria (\emph{event sourcing}). Prima leggono \topic{f1.session} fino alla fine, per conoscere la sessione corrente e l'istante del suo ultimo annuncio; poi tengono solo i messaggi di quella sessione successivi all'annuncio. A ogni nuovo \code{session\_start} la vista viene azzerata. Il commentator racconta solo gli eventi pubblicati dopo il proprio avvio.
 
 \subsection{Telecronaca}
 Ogni \code{COMMENTARY\_EVERY} secondi (default 8) il commentator sceglie al massimo tre eventi tra quelli accumulati, ordinati per priorit\`a: direzione gara, sorpasso, duello, sosta, giro pi\`u veloce, gomme nuove, undercut, degrado.
 Il giro pi\`u veloce assoluto \`e un evento \emph{globale} e quindi lo deriva il commentator, l'unico ad avere la vista di tutti i piloti.
 Di default la telecronaca \`e composta da frasi a template in italiano (\code{COMMENTARY\_LLM=false}); i messaggi pi\`u frequenti della direzione gara (penalit\`a, track limits, investigazioni, safety car, bandiere) vengono tradotti con una tabella di espressioni regolari. Con \code{COMMENTARY\_LLM=true} le frasi vengono riformulate dall'LLM.
 Il throttling \`e necessario: a velocit\`a 5x arrivano pi\`u eventi di quanti un LLM locale riesca a raccontare.
+Due frasi seguono il ciclo di vita invece degli eventi di Spark: al \code{race\_start} ``Semaforo verde a \emph{<localit\`a>}, si parte!'', al \code{session\_end} ``Bandiera a scacchi! Vince X davanti a Y e Z.'', con il podio preso dalla classifica finale.
 
 \subsection{Race engineer: agent con tool calling}
 Le domande arrivano su \topic{f1.questions}. Il gateway pubblica la domanda con un identificativo e attende su \topic{f1.answers} la risposta con lo stesso identificativo (\emph{request-reply} su messaging, timeout 90\,s).
@@ -283,7 +335,7 @@ Il servizio \code{tts} ha due motori intercambiabili (\emph{Strategy}), scelti c
   \item \textbf{Chatterbox Multilingual} (GPU, licenza MIT): voce pi\`u naturale, intensit\`a regolabile (\code{TTS\_EXAGGERATION}) e imitazione facoltativa di una voce di riferimento (\code{voices/telecronista.wav}).
 \end{itemize}
 Il testo viene diviso in segmenti e a ciascuno viene assegnata una lingua con un'euristica: un segmento quasi tutto maiuscolo e con almeno due parole tipiche della direzione gara (\emph{PENALTY}, \emph{TRACK}, \emph{FLAG}\ldots) \`e inglese. I segmenti vengono sintetizzati separatamente e concatenati.
-Per non accumulare ritardo vale la regola \emph{latest-wins}: a ogni ciclo il servizio legge tutti i messaggi in coda e sintetizza solo il pi\`u recente. Anche il browser riproduce solo l'ultimo audio, e il sottopancia mostra esattamente la frase in onda.
+Per non accumulare ritardo vale la regola \emph{latest-wins}: a ogni ciclo il servizio legge tutti i messaggi in coda e sintetizza solo il pi\`u recente. Il tts non filtra per sessione: il commentator parla gi\`a solo della gara corrente. Anche il browser riproduce solo l'ultimo audio, e il sottopancia mostra esattamente la frase in onda.
 
 %=====================================================================
 \section{Il mondo 3D: il servizio geo}
@@ -296,7 +348,7 @@ Per non accumulare ritardo vale la regola \emph{latest-wins}: a ogni ciclo il se
   \item \textbf{Terrarium} (tile di elevazione su AWS): rilievo del terreno, con quota $h = 256R + G + B/256 - 32768$ metri.
   \item \textbf{Esri World Imagery}: foto satellitare, zoom 17 (circa 1\,m/pixel).
 \end{itemize}
-Tutte le risposte e le tile vengono salvate in \code{data/<session\_key>/} (\emph{Cache-Aside}). I server Overpass pubblici sono spesso sovraccarichi: vengono provati pi\`u mirror, per tre giri, con attesa crescente.
+Tutte le risposte e le tile vengono salvate in \code{data/<session\_key>/} (\emph{Cache-Aside}). \code{geo} costruisce la scena di ogni gara della playlist, dopo aver atteso che il replayer ne abbia scaricato i metadati (\code{session.json}), e la serve per sessione (\code{/scene.json?session=K}, con asset per sessione). I server Overpass pubblici sono spesso sovraccarichi: vengono provati pi\`u mirror, per tre giri, con attesa crescente.
 
 \subsection{Georeferenziazione}
 Il problema \`e trovare la trasformazione di similitudine che porta il tracciato F1 (unit\`a arbitrarie) sulle piste di OpenStreetMap (metri locali, proiezione equirettangolare attorno al luogo):
@@ -318,14 +370,19 @@ Date le coppie centrate $\mathbf{a}_i$ (sorgente) e $\mathbf{b}_i$ (destinazione
   \mathbf{t} = \boldsymbol{\mu}_b - sR\boldsymbol{\mu}_a .
 \]
 Nella prima met\`a delle iterazioni la scala resta fissa a $s_0$; poi viene stimata, ma limitata all'intervallo $[0{,}09; 0{,}11]$. Senza questo vincolo, con corrispondenze parziali l'ICP tende a ``rimpicciolire'' il tracciato per farlo entrare in una pista pi\`u piccola.
-Vince il candidato con l'errore mediano minore. Risultati: \textbf{Monza 2,1\,m}, \textbf{Imola 1,9\,m}, con scala $\approx 0{,}0998$\,m per unit\`a. Sopra 25\,m la georeferenziazione viene scartata e la UI usa una scena semplificata.
+Vince il candidato con l'errore mediano minore.
+
+\paragraph{3. Circuiti cittadini.}
+In OSM un circuito cittadino \`e marcato come \code{raceway} solo in parte: il resto sono strade pubbliche. A Monaco l'allineamento sulle sole piste d\`a un errore di 31,6\,m. Sopra 15\,m l'allineamento viene ripetuto su piste pi\`u strade pubbliche (query Overpass sulle \code{highway} entro 1800\,m). Una fitta rete di strade potrebbe per\`o combaciare anche con una posizione sbagliata, quindi il risultato \`e accettato solo se un controllo indipendente lo conferma: i tratti \code{raceway} devono cadere sul tracciato allineato con distanza mediana entro 15\,m.
+
+Risultati: \textbf{Monaco 1,4\,m}, \textbf{Monza 2,1\,m}, \textbf{Imola 1,9\,m}, con scala $\approx 0{,}0998$\,m per unit\`a. Sopra 25\,m la georeferenziazione viene scartata e la UI usa una scena semplificata.
 
 \subsection{Costruzione della scena}
 \begin{itemize}
   \item \textbf{Nomi delle curve}: a ogni curva MultiViewer viene associato il nome del tratto OSM pi\`u vicino entro 60\,m, considerando solo i tratti che giacciono sul tracciato di gara (distanza mediana inferiore a 15\,m) ed escludendo i rettilinei. Per esempio: Variante del Rettifilo, Lesmo, Curva Alboreto (Monza); Tamburello, Tosa, Acque Minerali, Rivazza (Imola).
   \item \textbf{Edifici}: poligoni convertiti nel sistema F1, con altezza dal tag \code{height}, oppure piani $\times\,3{,}2$\,m, oppure un valore tipico per categoria.
   \item \textbf{Terreno}: griglia $96\times 96$ nel sistema F1 con 800\,m di margine attorno al tracciato; per ogni nodo la quota da Terrarium e le coordinate UV sulla foto satellitare ritagliata.
-  \item \textbf{Giri di gara}: $\lceil 305\,000/L - 0{,}1\rceil$, con $L$ lunghezza del tracciato in metri. La tolleranza compensa il tracciato MultiViewer, circa l'1\% pi\`u corto del reale (Monza 53 giri, Imola 63).
+  \item \textbf{Giri di gara}: presi dai dati della gara in cache (Monaco 78, Monza 53, Imola 63). La regola dei 305\,km ha eccezioni: per Monaco darebbe 94 giri. Solo in mancanza dei dati si usa $\lceil 305\,000/L - 0{,}1\rceil$, con $L$ lunghezza del tracciato in metri; la tolleranza compensa il tracciato MultiViewer, circa l'1\% pi\`u corto del reale.
   \item \textbf{Direzioni geografiche}: i versori est e nord espressi nel sistema F1, usati per orientare il sole.
 \end{itemize}
 \subsection{Geometria pre-calcolata per il client}
@@ -345,9 +402,11 @@ Il browser riceve \code{scene.json} (circa 140\,KB compressa), \code{buildings.g
 \subsection{Gateway (Backend-for-Frontend)}
 Il gateway \`e l'unico ingresso del browser:
 \begin{itemize}
-  \item mantiene una vista in memoria (piloti, insights, telecronaca, direzione gara, meteo, traccia di fallback) e la invia come \emph{snapshot} a ogni nuovo client WebSocket;
+  \item mantiene una vista in memoria per sessione (piloti, insights, telecronaca, direzione gara, meteo, traccia di fallback; le ultime tre sessioni) e invia quella corrente come \emph{snapshot} a ogni nuovo client WebSocket;
+  \item segue il ciclo di vita della gara: prima del consumer principale legge \topic{f1.session} fino alla fine, e scarta i messaggi di una sessione precedenti al suo ultimo \code{session\_start}. Lo snapshot contiene \code{lifecycle}: sessione, fase (\code{idle}, \code{prestart}, \code{racing}, \code{finished}), scheda della gara, istante del via, risultati, gara successiva e relativo istante, e \code{serverNow}, l'ora del server con cui il browser corregge lo sfasamento del proprio orologio. A ogni \code{session\_start} invia a tutti un nuovo snapshot, agli altri eventi un messaggio \code{lifecycle};
+  \item invia la traccia di fallback del circuito anche dopo lo snapshot iniziale (messaggio \code{track} ogni 2\,s, finch\'e cresce);
   \item per posizioni, telemetria e ghost applica la \emph{conflation}: ogni 200\,ms invia solo l'ultimo valore per pilota, invece di circa 370 messaggi al secondo;
-  \item espone \code{/api/ask} (request-reply su Kafka), \code{/api/history} (query su Elasticsearch per i tempi sul giro), \code{/api/scene} e \code{/api/satellite.jpg} (proxy verso \code{geo}), \code{/api/audio/<file>} (proxy verso \code{tts});
+  \item espone \code{/api/ask} (request-reply su Kafka), \code{/api/history} (query sugli indici \code{f1-timing-*} di Elasticsearch per i tempi sul giro, filtrata per sessione), \code{/api/scene?session=K} e \code{/api/satellite.jpg} (proxy verso \code{geo}), \code{/api/audio/<file>} (proxy verso \code{tts});
   \item serve la UI React compilata, prodotta da un Dockerfile multi-stage;
   \item comprime i messaggi WebSocket (\emph{permessage-deflate}) e, con gzip, scena e GLB; gli asset versionati sono serviti come immutabili;
   \item pu\`o chiedere una password (\code{BASIC\_AUTH}) su ogni richiesta, WebSocket compreso, con confronto a tempo costante; l'healthcheck resta libero.
@@ -375,6 +434,27 @@ Il ghost non viene mostrato nei giri non confrontabili ($e > 1{,}3\,t_\text{lap}
 
 \subsection{Interfaccia}
 L'identit\`a visiva tratta il colore come informazione: il giallo della lavagna dei box \`e l'unico colore d'interazione (selezione, follow, duelli), mentre viola e verde hanno il significato del cronometraggio (miglior giro assoluto e personale). La classifica a sinistra mostra sempre tutte e venti le righe; a destra c'\`e la mappa, sotto le card di telecronaca, pilota e chat. Con un click su un pilota, in classifica o sull'auto nella scena, la camera lo segue; un secondo click o \code{Esc} tornano alla camera libera.
+L'intestazione mostra localit\`a, data e ora locali della gara e un indicatore del meteo. La mappa 2D disegna il tracciato completo fornito da \code{geo} (\code{scene.circuit.outline}) e, solo se manca, la traccia accumulata dal gateway; al cambio di sessione la scena viene ricaricata.
+
+\subsection{Schermate del ciclo di vita}
+Il componente \code{RaceScreens.tsx} accompagna le fasi annunciate su \topic{f1.session}:
+\begin{itemize}
+  \item \textbf{prima del via}: scheda della gara con Gran Premio e anno, circuito e paese, data e ora locali (dall'orario UTC e dal fuso \code{gmt\_offset}), meteo (aria, pista, umidit\`a, vento, pioggia), numero di giri e conto alla rovescia;
+  \item \textbf{semaforo}: cinque grandi luci rosse che si accendono una al secondo negli ultimi 5 secondi e si spengono tutte al \code{race\_start}, con la scritta ``Via!'';
+  \item \textbf{arrivo}: bandiera a scacchi che sventola per 5 secondi, poi la schermata del vincitore sostituisce la mappa: vincitore e team, secondo e terzo, giro pi\`u veloce, scheda della gara successiva e ``Si parte tra N s''.
+\end{itemize}
+I timer usano l'ora del server (\code{serverNow}) per correggere lo sfasamento dell'orologio del client. Il primo snapshot dopo l'apertura della pagina non ripete le animazioni di partenza e di arrivo: chi apre la pagina a gara in corso vede subito la gara.
+
+\subsection{Stati di caricamento ed errore}
+L'interfaccia non mostra mai una pagina vuota.
+\begin{itemize}
+  \item Mentre il codice si scarica compare una schermata con il logo e i cinque semafori di partenza, che si accendono uno dopo l'altro e poi si spengono, come al via. La stessa animazione accompagna il collegamento al server.
+  \item Se il server non risponde dopo tre tentativi, compare una schermata con la bandiera rossa (sessione sospesa), i controlli da fare, il conto alla rovescia del prossimo tentativo e un pulsante per riprovare subito. I tentativi seguono un'attesa crescente, da 1 a 15 secondi.
+  \item Se la connessione cade a sessione avviata, un banner lo segnala senza nascondere gli ultimi dati.
+  \item Prima dei dati la classifica mostra righe ``scheletro'' e la mappa l'attesa del via, oppure, se la playlist non \`e ancora partita, che il replay la sta preparando.
+  \item La mappa segnala quando la scena 3D \`e in costruzione o non disponibile; senza WebGL resta la vista 2D. Un errore della vista 3D propone la 2D o la grafica leggera, e un errore generale propone di ricaricare la pagina (\emph{error boundary} di React).
+\end{itemize}
+Il favicon riprende il logo: la lavagna dei box gialla con una ``P'' e una striscia a scacchi.
 
 \subsection{Scena 3D}
 Le coordinate F1 $(x, y)$ diventano coordinate three.js $(x\,s,\ h,\ -y\,s)$, con $s$ la scala in metri per unit\`a e $h$ la quota del terreno (interpolazione bilineare, esagerata di un fattore 2 per rendere visibili i dislivelli).
@@ -402,6 +482,7 @@ La camera non scende mai sotto il terreno. L'utente pu\`o anche fissare un'inqua
 \textbf{Pattern} & \textbf{Dove e perch\'e}\\
 \midrule\endhead
 Event-Driven, Publish/Subscribe & Tutti i servizi comunicano attraverso Kafka; produttori e consumatori non si conoscono.\\
+Coreografia + handshake & Il ciclo di vita della gara su \topic{f1.session}: ogni servizio reagisce da s\'e a \code{session\_start}, \code{race\_start} e \code{session\_end}; Spark risponde \code{processor\_ready} prima che il replayer dia il via.\\
 Event Sourcing & La gara \`e un log riproducibile; commentator, engineer e gateway ricostruiscono lo stato rileggendo i topic.\\
 Adapter / Anti-Corruption Layer & Il replayer normalizza OpenF1 nello schema interno.\\
 CQRS + Materialized View & Scrittura su Kafka; lettura dalle viste in memoria (live) e da Elasticsearch (storico).\\
@@ -428,12 +509,14 @@ Su Windows tre script PowerShell coprono l'uso quotidiano:
 .\start.ps1                # tutto, senza GPU
 .\start.ps1 -Lite          # solo i servizi necessari alla UI
 .\start.ps1 -GPU           # aggiunge docker-compose.gpu.yml (Ollama + Chatterbox)
-.\replay.ps1               # rigioca la gara da capo
-.\replay.ps1 -Speed 2 -StartAt 20 -Session 9515
+.\replay.ps1               # rigioca la playlist da capo
+.\replay.ps1 -Speed 2 -StartAt 20 -Session 9515   # solo Imola, in ciclo
+.\replay.ps1 -Session "9523,9590,9515"            # playlist di default
 .\replay.ps1 -List         # gare disponibili e gia' in cache
 .\stop.ps1                 # ferma tutto e azzera lo stato della gara
 \end{lstlisting}
-\code{stop.ps1} azzera sempre lo stato (Kafka, checkpoint, Elasticsearch), perch\'e alla ripartenza il replayer ricomincia dall'inizio della gara. La cache delle gare e il modello LLM restano.
+\code{-Session} scrive \code{RACES} nel \code{.env}: una sola gara oppure un elenco separato da virgole.
+Mentre la playlist gira non serve mai azzerare lo stato: checkpoint nuovo per ogni gara, messaggi vecchi scartati, retention limitata. Per cambiare playlist o ricominciare dalla prima gara, \code{replay.ps1} riavvia lo stack e, come \code{stop.ps1}, azzera Kafka, checkpoint ed Elasticsearch per una partenza pulita. La cache delle gare e il modello LLM restano.
 Per rendere la modalit\`a GPU il default di una macchina basta aggiungere al suo \code{.env} la riga \code{COMPOSE\_FILE=docker-compose.yml;docker-compose.gpu.yml}.
 
 \subsection{Configurazione}
@@ -441,9 +524,11 @@ Per rendere la modalit\`a GPU il default di una macchina basta aggiungere al suo
 \toprule
 \textbf{Variabile} & \textbf{Significato}\\
 \midrule
-\code{SESSION\_KEY} & Gara da rigiocare (9590 Monza 2024, 9515 Imola 2024).\\
+\code{RACES} & Playlist rigiocata in ciclo (default \code{9523,9590,9515}: Monaco, Monza, Imola 2024).\\
 \code{SPEED} & Velocit\`a del replay (1 = tempo reale).\\
 \code{START\_AT\_MIN} & Minuti di gara da saltare in fast-forward.\\
+\code{PRE\_START} & Secondi di scheda della gara e semaforo prima di ogni gara (default 30).\\
+\code{INTERMISSION} & Secondi di schermata del vincitore tra due gare (default 45).\\
 \code{MODEL} & Modello Ollama (\code{qwen3:4b-instruct} con 4\,GB, \code{qwen3:8b} con 12\,GB).\\
 \code{COMMENTARY\_EVERY} & Secondi minimi tra due frasi di telecronaca.\\
 \code{COMMENTARY\_LLM} & \code{true} per far riformulare la telecronaca all'LLM.\\
@@ -455,7 +540,7 @@ Per rendere la modalit\`a GPU il default di una macchina basta aggiungere al suo
 \end{tabularx}
 
 \subsection{Cambio di circuito}
-\`E automatico: con \code{replay.ps1 -Session <chiave>} il replayer scarica la gara e \code{geo} costruisce la scena del nuovo circuito, circa 6 minuti la prima volta. Nel frattempo la UI mostra la mappa semplificata.
+\`E automatico: durante la playlist il circuito cambia a ogni gara senza riavvii. Per aggiungere una gara basta \code{replay.ps1 -Session <chiavi>}: il replayer la scarica all'avvio e \code{geo} costruisce la scena del nuovo circuito, circa 6 minuti la prima volta. Nel frattempo la UI mostra la mappa semplificata.
 
 \subsection{Server remoto e client leggero}
 Il backend pu\`o girare su un server (Linux con Docker, oppure Windows con Docker Desktop) e la UI essere aperta da qualunque altro PC.
@@ -476,9 +561,15 @@ La configurazione completa senza GPU usa circa 6\,GB di RAM (Elasticsearch, Logs
 
 \begin{itemize}
   \item \textbf{Self-test} in ogni servizio Python (\code{python main.py --selftest}; \code{python strategy.py} per Spark): adapter e merge del replayer, logica di strategia, circuit breaker, traduzione della direzione gara, ICP su una pista sintetica con un ovale estraneo, decodifica Terrarium, segmentazione per lingua e regola latest-wins del tts. Nelle immagini Docker di \code{tts} il self-test gira durante la build.
-  \item \textbf{Test} con \code{bun test}: pit simulator, battle radar, arrivo previsto, rilevamento della safety car, posizione del sole e ghost lap.
+  \item \textbf{Test} con \code{bun test}: pit simulator, battle radar, arrivo previsto, rilevamento della safety car, posizione del sole, ora locale e meteo della scheda della gara (8 test nella UI) e ghost lap nel gateway.
   \item \textbf{Verifiche end-to-end}: messaggio corrotto inviato su \topic{f1.timing} che finisce in \topic{f1.dlq}; arresto di Ollama con passaggio al fallback e ripristino automatico; conteggio dei messaggi su \topic{f1.commentary} e \topic{f1.audio} per controllare che la voce non resti indietro; screenshot automatici della UI con Playwright su Edge.
+  \item \textbf{Playlist}: ciclo completo Monaco $\rightarrow$ Monza $\rightarrow$ Imola $\rightarrow$ Monaco con \code{SPEED=40}, \code{PRE\_START=15}, \code{INTERMISSION=20}. Vincitori corretti: Monaco 2024 Leclerc (Piastri, Sainz), Monza 2024 Leclerc (Piastri, Norris), Imola 2024 Verstappen (Norris, Leclerc). Verificate anche le configurazioni di retention dei topic e gli indici giornalieri con la policy ILM agganciata.
 \end{itemize}
+
+\subsection{Due bug diagnosticati}
+\paragraph{Mappa 2D con punti nel vuoto.} Passando dalla vista 3D alla 2D, le auto comparivano su uno sfondo vuoto. La mappa 2D disegnava la traccia del circuito accumulata dal gateway con le prime posizioni di un pilota, ma il gateway la inviava solo nello snapshot iniziale: un client collegato presto riceveva una traccia parziale e non la aggiornava pi\`u. Correzione: la mappa 2D usa il tracciato di \code{geo} (\code{scene.circuit.outline}), sempre completo, e ricorre alla traccia solo se manca; il gateway inoltre invia la traccia ogni 2\,s finch\'e cresce.
+
+\paragraph{Classifica vuota a lungo.} Misurati 132\,s tra il primo messaggio del replayer e il primo insight di Spark: l'avvio della JVM pi\`u un primo batch che elaborava tutto l'arretrato della telemetria. Correzione: l'handshake \code{processor\_ready} e la lettura dall'istante dell'annuncio della sessione. Misure dopo la correzione: con Spark a freddo il primo insight arriva 24\,s dopo il via (Monaco); con Spark gi\`a avviato arriva 12\,s \emph{prima} del via, perch\'e la griglia viene dal fast-forward (Monza).
 
 %=====================================================================
 \section{Limiti e sviluppi futuri}
@@ -487,6 +578,8 @@ La configurazione completa senza GPU usa circa 6\,GB di RAM (Elasticsearch, Logs
 \begin{itemize}
   \item Probabilit\`a di sosta, undercut e arrivo previsto sono euristiche; un modello Spark MLlib (per esempio un \emph{gradient boosted tree} sulla sosta entro due giri) addestrato sulle gare 2023--2024 le renderebbe pi\`u affidabili.
   \item Il replay non supporta salti all'indietro: cambiare punto della gara richiede di azzerare lo stato.
+  \item Alla prima gara dopo l'avvio Spark \`e ancora a freddo: il primo batch arriva circa 24\,s dopo il via. Le gare successive sono pronte prima della partenza.
+  \item Il replay si ferma due minuti di tempo di gara dopo la bandiera: in quella finestra la telecronaca pu\`o raccontare qualche cambio di posizione avvenuto dopo l'arrivo.
   \item Il live richiede l'abbonamento OpenF1 e un adapter dedicato, che scriva sugli stessi topic.
   \item Le dashboard Kibana vanno ancora create ed esportate.
   \item La foto satellitare Esri \`e usata con attribuzione per scopo didattico; un uso pubblico richiederebbe di verificarne la licenza per la cache offline.
@@ -531,7 +624,7 @@ powercfg /change standby-timeout-ac 0
 powercfg /change hibernate-timeout-ac 0
 \end{lstlisting}
   \item Docker Desktop: opzione \emph{Start Docker Desktop when you sign in}.
-  \item Riavvio automatico dello stack dopo un riavvio del PC: un'attivit\`a pianificata all'accesso che esegue \code{replay.ps1 -GPU} (lo stato va comunque azzerato, perch\'e il replay riparte da capo). Docker Desktop richiede una sessione utente, quindi serve l'accesso automatico a Windows (\code{netplwiz}).
+  \item Riavvio automatico dello stack dopo un riavvio del PC: un'attivit\`a pianificata all'accesso che esegue \code{replay.ps1 -GPU}, che azzera lo stato e fa ripartire la playlist dalla prima gara. Docker Desktop richiede una sessione utente, quindi serve l'accesso automatico a Windows (\code{netplwiz}).
   \item Controllo da remoto: OpenSSH Server di Windows, raggiungibile solo attraverso Tailscale:
 \begin{lstlisting}
 Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
@@ -570,7 +663,7 @@ services/
   geo/                    georeferenziazione e scena 3D
   tts/                    sintesi vocale (Piper / Chatterbox)
   gateway/                index.ts (BFF), ghost.ts
-  web/src/                App, Tower, Track3D, scene3d, Hud, PitSim, ...
+  web/src/                App, Tower, Track3D, scene3d, RaceScreens, Hud, PitSim, ...
   logstash/pipeline/      kafka-to-es.conf
   setup/                  topics.sh, es.sh, kibana.sh
 \end{lstlisting}

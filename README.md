@@ -1,7 +1,8 @@
 # PitWall AI
 
 An **AI Formula 1 race engineer**, real-time and fully local.
-It replays a real Grand Prix (OpenF1 data) through a Docker microservice pipeline:
+It replays a playlist of real Grands Prix (OpenF1 data) in an endless loop through a Docker microservice pipeline:
+- each race has a pre-race card with start lights, then a winner screen and the next race, with no service restarted in between;
 - the race runs **in the real place**, rebuilt in 3D from satellite imagery, terrain and real buildings, with a TV-style camera director;
 - Spark computes strategy: gaps, tyre degradation, undercut, pit probability, DRS-range battles;
 - a local LLM (Ollama) **commentates the race**, with voice, and **answers questions** using tools that read live data.
@@ -17,11 +18,12 @@ Project for *Technologies for Advanced Programming* (UNICT, DMI).
 ```text
               ┌──────────── OpenF1 (history 2023+, free) ─────────────┐
               ▼                                                        │
-         [replayer] ── adapter: normalize + replay at SPEED ───────────┘
+         [replayer] ── adapter: normalize + replay RACES in a loop at SPEED
               │
               ▼
    ┌─────────────────────── Kafka (KRaft) ───────────────────────┐
    │ f1.location  f1.telemetry  f1.timing  f1.race_control  ...  │
+   │ f1.session (race lifecycle: every service follows it)       │
    └──┬───────────────┬──────────────────┬───────────────┬───────┘
       │               ▼                  │               │
       │        [spark-stream]            │               │
@@ -43,24 +45,38 @@ Project for *Technologies for Advanced Programming* (UNICT, DMI).
 
 | Service | Technology | What it does |
 |---|---|---|
-| `replayer` | Python + uv | Downloads the session from OpenF1 and caches it in `./data`. K-way merges (`heapq.merge`) all sources and republishes them to Kafka at `SPEED`. |
-| `kafka` + `kafka-init` | Apache Kafka 3.9 (KRaft) | Event backbone. Topics are created explicitly; `f1.drivers` is *compacted*. |
+| `replayer` | Python + uv | Downloads every race in `RACES` from OpenF1 and caches it in `./data`. K-way merges (`heapq.merge`) all sources and republishes them to Kafka at `SPEED`, one race after the other in a loop. Conducts the race lifecycle on `f1.session` (see below). |
+| `kafka` + `kafka-init` | Apache Kafka 3.9 (KRaft) | Event backbone. Topics are created explicitly; `f1.drivers` is *compacted*, `f1.session` has one partition (total order). Retention is bounded for the endless loop: 1 h on `f1.location`, `f1.telemetry`, `f1.telemetry.agg`, 1 day on the rest. |
 | `kafka-ui` | kafbat | Browse topics, messages and consumer lag. |
-| `geo` | Python + uv, numpy, Pillow | Aligns the F1 track to the real map (FFT + ICP/Umeyama, ~2 m error). Builds the scene from Esri satellite, Terrarium terrain, OSM buildings and woods, and corner names. |
-| `spark-stream` | PySpark 4 Structured Streaming | Event-time windowing with watermark, plus per-driver `applyInPandasWithState`. Emits events, including DRS-range battles. |
+| `geo` | Python + uv, numpy, Pillow | Aligns each F1 track to the real map (FFT + ICP/Umeyama, ~2 m error; street circuits also on public roads). Builds one scene per race from Esri satellite, Terrarium terrain, OSM buildings and woods, and corner names. |
+| `spark-stream` | PySpark 4 Structured Streaming | Event-time windowing with watermark, plus per-driver `applyInPandasWithState`. Emits events, including DRS-range battles. Restarts its queries with a fresh checkpoint at every new race and replies `processor_ready`. |
 | `ollama` + `ollama-pull` | Ollama, `qwen3:4b-instruct` | Local LLM on the NVIDIA GPU. |
-| `commentator` | Python + uv | Commentary: events → throttling and priority → LLM → `f1.commentary`. |
+| `commentator` | Python + uv | Commentary: events → throttling and priority → LLM → `f1.commentary`. Announces lights out and the chequered flag with the podium. |
 | `engineer` | Python + uv (same image, `ROLE=engineer`) | Tool-calling agent: answers questions from `f1.questions`. |
 | `tts` | Python + uv, Piper (CPU) | Italian commentary voice: `f1.commentary` → wav → `f1.audio`. |
-| `logstash` | Logstash 8 | Declarative Kafka → ES sink, one index per topic. |
-| `elasticsearch` + `kibana` | 8.17 | History and dashboards. Data views are created by `kibana-setup`. |
-| `gateway` | Bun + kafkajs | BFF: snapshot and WebSocket stream, ghost lap and delta, proxy to `geo` and `tts`, `/api/ask`, `/api/history`. Serves the UI. |
+| `logstash` | Logstash 8 | Declarative Kafka → ES sink, one daily index per topic (`f1-<topic>-YYYY.MM.dd`). |
+| `elasticsearch` + `kibana` | 8.17 | History and dashboards. `es-setup` adds the ILM policy `f1-retention` (delete after 2 days); data views `f1-<topic>-*` are created by `kibana-setup`. |
+| `gateway` | Bun + kafkajs | BFF: per-session views, race lifecycle, snapshot and WebSocket stream, ghost lap and delta, proxy to `geo` and `tts`, `/api/ask`, `/api/history`. Serves the UI. |
 | UI | React + three.js (built with Bun) | See "Features" below. |
+
+### Race lifecycle (`f1.session`)
+
+The playlist runs forever and no service is restarted between races: every service follows the control topic `f1.session` (event choreography, one partition, so a total order).
+
+| Event | From | Content / effect |
+|---|---|---|
+| `session_start` | replayer | Session key, race card (GP name, circuit, place, lights-out time, GMT offset, laps, year, weather at the start) and `start_in` seconds. Spark restarts its queries, the commentator and the gateway reset their views, the UI shows the race card. |
+| `processor_ready` | spark-stream | Handshake: queries restarted for that session. The replayer waits for it up to 90 s. |
+| `race_start` | replayer | Lights out: start lights go out in the UI, "Semaforo verde" in the commentary. |
+| `session_end` | replayer | Final classification, fastest lap, next race card and `next_in` seconds: chequered flag, then the winner screen. |
+
+Per race the replayer does: `session_start` → drivers → wait for `processor_ready` → fast-forward of the pre-start state (no location/telemetry), so the standings show the grid → `race_start` after `PRE_START` seconds → paced replay at `SPEED` (red-flag suspensions are fast-forwarded) → stop at chequered flag + 2 minutes of race time → `session_end` → `INTERMISSION` seconds → next race.
 
 ## Features
 
 | Feature | Where |
 |---|---|
+| Race playlist in a loop (Monaco, Monza, Imola 2024 by default) with race card (GP, circuit, local date and time, weather, laps) and countdown, F1 start lights, waving chequered flag, winner screen (podium, fastest lap, next race) | `replayer`, `web/src/RaceScreens.tsx` |
 | Real 3D world (satellite, terrain, buildings, woods, named corners) plus generated grandstands, pit boxes, gantry and kerbs | `geo`, `web/src/scene3d.ts` |
 | Automatic camera director: chase, onboard, trackside, helicopter, tracking shot | `web/src/Track3D.tsx` |
 | Click a driver (in the standings or on the 3D car) to follow; click again or `Esc` to return to the free camera | `web/src/App.tsx` |
@@ -77,6 +93,7 @@ Project for *Technologies for Advanced Programming* (UNICT, DMI).
 | Pattern | Where |
 |---|---|
 | **Event-driven / Pub-Sub** | No service calls another directly: everything goes through Kafka. |
+| **Choreography + handshake** | The race lifecycle on `f1.session`: each service reacts to `session_start` / `race_start` / `session_end` on its own; Spark replies `processor_ready` before the replayer starts the race. |
 | **Event Sourcing / Replay** | The race is a log. `commentator`, `engineer` and `gateway` rebuild their state by re-reading topics from the beginning. |
 | **Adapter / Anti-Corruption Layer** | `replayer/main.py` → `timing_events()`:<br>• `date` becomes the moment the data is known (a lap, at lap end);<br>• `"+1 LAP"` becomes `null`. |
 | **CQRS + Materialized View** | Writes go to Kafka. Live reads come from in-memory views (`tools.STATE`, `view` in the gateway), historical reads from ES. |
@@ -102,12 +119,13 @@ On Windows there are three PowerShell scripts in the project folder:
 ```powershell
 .\start.ps1                  # start everything (no LLM); -Lite = only the UI services
 .\start.ps1 -GPU             # NVIDIA GPU PC: Ollama (LLM for the race engineer) + Chatterbox voice on GPU
-.\replay.ps1                 # replay the race from the start; options: -Speed 2, -StartAt 20, -Session 9515, -GPU, -Lite
+.\replay.ps1                 # replay the playlist from the start; options: -Speed 2, -StartAt 20, -Session 9515, -GPU, -Lite
+.\replay.ps1 -Session "9523,9590,9515"   # -Session writes RACES: one race or a comma list (this is the default playlist)
 .\replay.ps1 -List           # list available races (-Year 2023) and which are already cached
 .\stop.ps1                   # stop everything and reset race state (cache and model are kept)
 ```
 
-**Changing track.** `.\replay.ps1 -Session <key>` is enough: the replayer downloads the race and `geo` automatically builds the 3D scene of the new circuit (about 6 minutes the first time; meanwhile the UI uses the simplified map). Tested on Monza (2.1 m error) and Imola (1.9 m, 63 laps, corners Tamburello, Villeneuve, Tosa, Piratella, Acque Minerali, Rivazza).
+**Changing races.** `.\replay.ps1 -Session <key>` (or a comma list) is enough: the replayer downloads every race at startup and `geo` automatically builds the 3D scene of each circuit (about 6 minutes the first time; meanwhile the UI uses the simplified map). Tested on Monaco (1.4 m error, aligned on public roads too), Monza (2.1 m) and Imola (1.9 m, 63 laps, corners Tamburello, Villeneuve, Tosa, Piratella, Acque Minerali, Rivazza).
 
 **Voice.** On the laptop the voice is Piper (CPU), with an English voice for race-control messages left in English. With `-GPU` it uses Chatterbox Multilingual: a more natural voice with adjustable tone (`TTS_EXAGGERATION`). Putting `voices/telecronista.wav` (10 seconds of speech) makes the commentator clone that voice. Commentary stays template-based (`COMMENTARY_LLM=false`): the LLM is used by the race engineer.
 
@@ -150,8 +168,8 @@ docker compose up -d --build                # no LLM: commentary and race engine
 
 The first start is slow because:
 - `ollama-pull` downloads the model (~2.5 GB);
-- the replayer downloads the race (~2 minutes, respecting the OpenF1 rate limit), then caches it in `./data`;
-- `geo` builds the scene: about 6 minutes the first time (satellite tiles and Overpass), then instant from the cache;
+- the replayer downloads every race in `RACES` (~2 minutes each, respecting the OpenF1 rate limit), then caches it in `./data`;
+- `geo` builds the scene of each circuit: about 6 minutes the first time (satellite tiles and Overpass), then instant from the cache;
 - the Spark and `tts` images download the Kafka connector and the Piper voice at build time.
 
 > ⚠️ During a live F1 session, OpenF1 blocks **all** unauthenticated requests, historical ones included. Races already in `./data` always work.
@@ -160,16 +178,18 @@ The first start is slow because:
 |---|---|
 | <http://localhost:3000> | PitWall UI |
 | <http://localhost:8080> | Kafka UI (topics, messages, lag) |
-| <http://localhost:5601> | Kibana (`f1-*` data views already created) |
+| <http://localhost:5601> | Kibana (`f1-<topic>-*` data views already created) |
 | <http://localhost:9200> | Elasticsearch |
 
 ### Configuration (`.env`)
 
 | Variable | Default | Notes |
 |---|---|---|
-| `SESSION_KEY` | `9590` | Monza 2024. Imola 2024 is `9515`; other sessions at `https://api.openf1.org/v1/sessions?year=2024&session_name=Race`. |
+| `RACES` | `9523,9590,9515` | Playlist replayed in a loop: Monaco, Monza, Imola 2024. Other sessions at `https://api.openf1.org/v1/sessions?year=2024&session_name=Race` (or `replay.ps1 -List`). |
 | `SPEED` | `5` | Replay speed (1 = real time). |
 | `START_AT_MIN` | `0` | Race minutes to skip: state is still built in fast-forward. |
+| `PRE_START` | `30` | Seconds of race card and start lights before each race. |
+| `INTERMISSION` | `45` | Seconds of winner screen between two races. |
 | `MODEL` | `qwen3:4b-instruct` | For 4 GB of VRAM. With more VRAM use `qwen3:8b`. Avoid "thinking" models. |
 | `COMMENTARY_EVERY` | `8` | Minimum seconds between two commentary lines. |
 | `COMMENTARY_LLM` | `false` | `true` lets the LLM rephrase the commentary (requires `-GPU`). |
@@ -178,9 +198,11 @@ The first start is slow because:
 | `ADMIN_BIND` | `127.0.0.1` | Kafka UI, Kibana, Elasticsearch: server-only by default; `0.0.0.0` on a trusted LAN. |
 | `BASIC_AUTH` | (unset) | `user:password` to protect the UI (HTTP and WebSocket) when it is reachable from the internet. |
 
-### Starting over / changing race
+### Starting over / changing races
 
-Spark stores checkpoints in `/checkpoints/<SESSION_KEY>`. When the replay restarts, event time goes backwards and watermarks and state get corrupted, so the state must be reset (`.\stop.ps1` always does this):
+The playlist never needs a reset while it runs: at every `session_start` Spark restarts its queries with a fresh checkpoint (`/checkpoints/<session>-<ts>`, old ones deleted) reading only from the announcement time, and the gateway and commentator drop messages older than the latest `session_start` of the same session (a previous lap of the playlist). Kafka and Elasticsearch retention bound the disk.
+
+To change `RACES` or start the playlist over, `.\replay.ps1` restarts the stack; like `.\stop.ps1` it also wipes Kafka, checkpoints and Elasticsearch for a clean start. Manually:
 
 ```bash
 docker compose down
@@ -191,12 +213,12 @@ docker compose up -d
 ## Exam demo (script)
 
 1. **Data flowing.** Kafka UI shows the `f1.*` topics and consumer group lag.
-2. **Live UI.** Cars move on the map, the timing tower updates (tyres, gaps, pit %) and the AI commentary scrolls.
+2. **Live UI.** Race card and start lights, then cars move on the map, the timing tower updates (tyres, gaps, pit %) and the AI commentary scrolls. At the flag: winner screen and the next race.
 3. **Ask the pit wall.** "Chi rischia l'undercut?" ("Who is at risk of the undercut?"). The `engineer` logs show the tools called by the agent.
 4. **Kibana.** The `f1-*` indices grow in real time: lap times, stints, aggregated telemetry.
 5. **Resilience.** With `docker compose stop ollama` the commentary switches to `template` and the pipeline keeps going. With `docker compose start ollama` the LLM comes back.
 6. **Scalability.** `docker compose up -d --scale engineer=2` adds a consumer to the group, which rebalances (competing consumers).
-7. **DLQ.** A corrupt message in `f1.timing` ends up in `f1.dlq` instead of blocking Spark:
+7. **DLQ.** A corrupt message in `f1.timing` ends up in `f1.dlq` instead of blocking Spark (use the `session_key` of the race on air; Spark ignores other sessions):
    ```bash
    echo '{"session_key":9590,"type":"lap"}' | docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic f1.timing
    ```
@@ -210,7 +232,7 @@ cd services/commentator && uv run python main.py --selftest
 cd services/spark-stream && uv run python strategy.py
 cd services/geo         && uv run python main.py --selftest   # ICP on a synthetic track
 cd services/tts         && uv run python main.py --selftest
-cd services/web         && bun test                           # strategy, sun
+cd services/web         && bun test                           # strategy, sun, race card
 cd services/gateway     && bun test                           # ghost lap
 
 # UI with hot reload against the gateway in Docker
@@ -234,7 +256,7 @@ services/
   geo/                     georeferencing + 3D scene (OSM, satellite, terrain)
   tts/                     commentary voice (Piper / Chatterbox)
   gateway/                 index.ts (Bun) + ghost.ts + multi-stage Dockerfile that builds the UI
-  web/                     React: Tower, Track3D + scene3d, TrackMap, Hud, PitSim, LapChart, Chat, strategy, sun
+  web/                     React: Tower, Track3D + scene3d, TrackMap, RaceScreens, Hud, PitSim, LapChart, Chat, strategy, sun
   logstash/pipeline/       kafka-to-es.conf
-  setup/                   topics.sh, es.sh (index template), kibana.sh (data views)
+  setup/                   topics.sh (topics, retention), es.sh (index template, ILM), kibana.sh (data views)
 ```

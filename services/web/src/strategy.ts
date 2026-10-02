@@ -77,6 +77,15 @@ export function predictedOrder(ins: Ins, raceLaps: number, pitLoss: number): Pre
  * @param rc race control messages, oldest first
  * @returns "sc", "vsc" or null when racing under green
  */
+/** true between a red flag and the restart (the race is suspended, cars in the pit lane). */
+export function redFlag(rc: { message: string }[]) {
+  for (const { message: m } of [...rc].reverse()) {
+    if (m === "RED FLAG") return true;
+    if (m === "SESSION STARTED" || m === "SESSION RESUMED") return false;
+  }
+  return false;
+}
+
 export function neutralization(rc: { message: string }[]): "sc" | "vsc" | null {
   for (const { message: m } of [...rc].reverse()) {
     if (m.includes("VIRTUAL SAFETY CAR DEPLOYED")) return "vsc";

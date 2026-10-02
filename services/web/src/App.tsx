@@ -1,13 +1,15 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Chat from "./Chat";
 import Hud from "./Hud";
 import LapChart from "./LapChart";
 import PitSim from "./PitSim";
+import RaceScreens, { FLAG_MS, localStart, weatherText } from "./RaceScreens";
+import { ErrorBoundary, FullScreen, StartLights, hasWebGL, useCountdown } from "./Screens";
 import Tower from "./Tower";
 import TrackMap from "./TrackMap";
 import { useLive, useScene } from "./live";
 import type { CamMode, Quality } from "./Track3D";
-import { battles, neutralization } from "./strategy";
+import { battles, neutralization, redFlag } from "./strategy";
 
 const Track3D = lazy(() => import("./Track3D")); // three.js is loaded only when the 3D view is used
 /** Light graphics by default on modest clients (few cores or little memory): all heavy work stays on the server. */
@@ -26,10 +28,14 @@ const save = (k: string, v: string) => { try { localStorage.setItem(k, v); } cat
  */
 export default function App() {
   const s = useLive();
-  const scene = useScene();
+  const life = s.lifecycle;
+  const { scene, status: sceneStatus } = useScene(life.session);
+  const flagLeft = useCountdown(life.phase === "finished" ? life.seenAt + FLAG_MS : null);
+  const webgl = useMemo(hasWebGL, []);
+  const retryIn = useCountdown(s.link.retryAt);
   const [selected, setSelected] = useState<number | null>(null);
   const [follow, setFollow] = useState(false);
-  const [view, setView] = useState(saved("view", "3d"));
+  const [view, setView] = useState(webgl ? saved("view", "3d") : "2d");
   const pick = (v: string) => { setView(v); save("view", v); };
   const [quality, setQuality] = useState<Quality>(saved("quality", autoQuality()) as Quality);
   const pickQuality = (q: Quality) => { setQuality(q); save("quality", q); };
@@ -68,8 +74,28 @@ export default function App() {
     return () => removeEventListener("keydown", esc);
   }, []);
 
+  // Before the first connection there is nothing to show: full-screen connecting / unreachable states.
+  if (!s.link.everConnected) {
+    if (s.link.failures < 3)
+      return <FullScreen kind="loading" title="Collegamento al pit wall">Mi collego al server che fa girare la gara.</FullScreen>;
+    return (
+      <FullScreen kind="error" title="Il server non risponde" action={{ label: "Riprova ora", onClick: s.retryNow }}>
+        <p>La pagina è arrivata, ma il collegamento in tempo reale con il server non si apre.</p>
+        <ul>
+          <li>Sul server PitWall deve essere avviato con <code>start.ps1</code> o <code>start.sh</code>.</li>
+          <li>Se ti colleghi da fuori, controlla che Tailscale sia attivo su entrambi i dispositivi.</li>
+        </ul>
+        <p className="screen-retry">{retryIn != null ? `Nuovo tentativo tra ${retryIn} s` : "Nuovo tentativo in corso…"}</p>
+      </FullScreen>
+    );
+  }
+
   const lap = Math.max(0, ...Object.values(s.insights).map((i) => i.lap ?? 0));
-  const raceLaps = scene?.circuit.raceLaps ?? 0;
+  const noCars = Object.keys(s.locations).length === 0;
+  const card = life.card;
+  const raceLaps = card?.laps ?? scene?.circuit.raceLaps ?? 0;
+  const podiumTime = life.phase === "finished" && !flagLeft; // the winner screen replaces the map
+  const weather = s.weather ?? card?.weather ?? null;
   const neutral = neutralization(s.raceControl);
   const pitLoss = scene ? scene.circuit.pitLoss[neutral ?? "normal"] : 22;
   const rc = s.raceControl.at(-1);
@@ -78,24 +104,32 @@ export default function App() {
 
   return (
     <div className="app">
+      {!s.connected && (
+        <div className="banner" role="status">
+          Connessione con il server persa: i dati sono fermi. {retryIn != null ? `Riprovo tra ${retryIn} s.` : "Riprovo…"}
+          <button onClick={s.retryNow}>Riprova ora</button>
+        </div>
+      )}
       <header className="bar">
         <h1>PitWall</h1>
         <p className="race">
-          {scene?.circuit.name ?? "Gran Premio"}
+          {card?.meeting_name ?? scene?.circuit.name ?? "Gran Premio"}
           <span className="lap">Giro <b>{lap}</b>{raceLaps ? <>/{raceLaps}</> : null}</span>
         </p>
+        {redFlag(s.raceControl) && <p className="flag red">Bandiera rossa: gara sospesa</p>}
         {neutral && <p className="flag sc">{neutral === "sc" ? "Safety car" : "Virtual safety car"}</p>}
         <p className="rc" title="Ultimo messaggio della direzione gara">{rc?.message}</p>
-        {s.weather && <p className="wx">Aria {s.weather.air_temperature}°, pista {s.weather.track_temperature}°{s.weather.rainfall ? ", pioggia" : ""}</p>}
-        <p className={`conn ${s.connected ? "on" : ""}`}>{s.connected ? "In diretta dal replay" : "Gateway non raggiungibile"}</p>
+        {card && <p className="where" title="Data e ora locali del via">{card.location}, {localStart(card)}</p>}
+        {weather && <p className="wx">{weatherText(weather)}</p>}
+        <p className={`conn ${s.connected ? "on" : ""}`}>{s.connected ? "In diretta dal replay" : "Riconnessione…"}</p>
       </header>
 
-      <Tower insights={s.insights} drivers={s.drivers} selected={selected} onSelect={choose} raceLaps={raceLaps || 55} pitLoss={pitLoss} />
+      <Tower insights={s.insights} drivers={s.drivers} selected={selected} onSelect={choose} raceLaps={raceLaps || 60} pitLoss={pitLoss} />
 
       <section className="stage" aria-label="Mappa di gara">
         <div className="toolbar">
           <div className="seg" role="group" aria-label="Vista mappa">
-            <button aria-pressed={view === "3d"} onClick={() => pick("3d")}>3D</button>
+            <button aria-pressed={view === "3d"} onClick={() => pick("3d")} disabled={!webgl} title={webgl ? undefined : "Il browser non supporta WebGL"}>3D</button>
             <button aria-pressed={view === "2d"} onClick={() => pick("2d")}>2D</button>
           </div>
           {view === "3d" && (
@@ -117,16 +151,40 @@ export default function App() {
             </div>
           )}
         </div>
-        {view === "3d" ? (
-          <Suspense fallback={<div className="map empty">Carico la vista 3D…</div>}>
-            <Track3D key={quality} quality={quality} scene={scene} track={s.track} locations={s.locations} drivers={s.drivers} insights={s.insights}
-              selected={selected} follow={follow} onPick={choose} weather={s.weather} battles={duels} camMode={cam} onShot={setShot}
-              ghost={selected != null ? s.ghosts[selected] ?? null : null} />
-          </Suspense>
+        {podiumTime ? null : view === "3d" ? (
+          <ErrorBoundary fallback={(_, reset) => (
+            <div className="map empty stage-msg" role="alert">
+              <p><b>La vista 3D si è interrotta.</b> Può succedere con schede video o driver datati.</p>
+              <div className="stage-msg-actions">
+                <button onClick={() => { reset(); pick("2d"); }}>Passa alla 2D</button>
+                <button className="ghost-btn" onClick={() => { pickQuality("low"); reset(); }}>Riprova in grafica leggera</button>
+              </div>
+            </div>
+          )}>
+            <Suspense fallback={<div className="map empty stage-msg"><StartLights small /><p>Carico la vista 3D…</p></div>}>
+              <Track3D key={quality} quality={quality} scene={scene} track={s.track} locations={s.locations} drivers={s.drivers} insights={s.insights}
+                selected={selected} follow={follow} onPick={choose} weather={s.weather} battles={duels} camMode={cam} onShot={setShot}
+                ghost={selected != null ? s.ghosts[selected] ?? null : null} />
+            </Suspense>
+          </ErrorBoundary>
         ) : (
-          <TrackMap track={s.track} locations={s.locations} drivers={s.drivers} selected={selected} />
+          <TrackMap outline={scene?.circuit.outline} track={s.track} locations={s.locations} drivers={s.drivers} selected={selected} />
         )}
         {follow && view === "3d" && shot && <p className="shot">{shot}</p>}
+        <RaceScreens life={life} weather={weather} drivers={s.drivers} />
+        {noCars && (life.phase === "idle" || life.phase === "racing") && (
+          <div className="stage-wait" role="status">
+            <StartLights small />
+            <p><b>{life.phase === "idle" ? "In attesa della prima gara" : "Le auto stanno arrivando"}</b></p>
+            <small>{life.phase === "idle" ? "Il replay sta preparando la playlist di gare." : "Le posizioni compaiono tra pochi secondi."}</small>
+          </div>
+        )}
+        {view === "3d" && sceneStatus === "building" && (
+          <p className="scene-note" role="status">Ricostruisco il circuito in 3D: la prima volta servono alcuni minuti. Intanto vedi la pista semplificata.</p>
+        )}
+        {view === "3d" && sceneStatus === "unavailable" && (
+          <p className="scene-note">Dati geografici non disponibili per questo circuito: mappa 3D semplificata.</p>
+        )}
         {caption && (
           <p className={`caption ${voice ? "speaking" : ""}`} key={caption}>
             <small>{voice ? "In onda" : "Telecronaca"}</small>{caption}

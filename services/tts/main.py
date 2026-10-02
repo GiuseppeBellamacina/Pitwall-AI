@@ -15,7 +15,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 KAFKA = os.getenv("KAFKA", "kafka:9092")
-SESSION = int(os.getenv("SESSION_KEY", "9590"))
 ENGINE = os.getenv("TTS_ENGINE", "piper")
 VOICES = Path(os.getenv("VOICES_DIR", "/voices"))
 OUT = Path(os.getenv("AUDIO_DIR", "/audio"))
@@ -71,7 +70,7 @@ def segments(text: str):
 def latest(values: list[dict]) -> tuple[dict | None, int]:
     """Latest-wins: keep only the last valid line of a batch.
 
-    A line is valid if it belongs to the current session and has text.
+    A line is valid if it has text (the commentator already speaks only about the current race).
 
     Args:
         values: Decoded f1.commentary messages, oldest first.
@@ -79,7 +78,7 @@ def latest(values: list[dict]) -> tuple[dict | None, int]:
     Returns:
         A tuple (latest valid message or None, number of valid messages skipped).
     """
-    ok = [v for v in values if v.get("session_key") == SESSION and v.get("text")]
+    ok = [v for v in values if v.get("text")]
     return (ok[-1] if ok else None), max(0, len(ok) - 1)
 
 
@@ -216,7 +215,7 @@ def main():
             name = f"{uuid.uuid4().hex[:12]}.wav"
             synth(engine, v["text"], OUT / name)
             prune(OUT, KEEP)
-            p.produce("f1.audio", value=json.dumps({"session_key": SESSION, "date": v.get("date"), "text": v["text"], "url": f"/api/audio/{name}"}))
+            p.produce("f1.audio", value=json.dumps({"session_key": v.get("session_key"), "date": v.get("date"), "text": v["text"], "url": f"/api/audio/{name}"}))
             p.poll(0)
         except Exception as e:  # a line that fails to synthesize must not stop the service
             p.produce("f1.dlq", value=json.dumps({"source": "tts", "error": repr(e), "value": msgs[-1].value().decode(errors="replace")}))
@@ -234,7 +233,7 @@ def selftest():
     assert lang_of("DRS abilitato") == "it"
     assert segments("Direzione gara: BLUE FLAG FOR CAR 24; Leclerc sale in P2") == [("it", "Direzione gara"), ("en", "BLUE FLAG FOR CAR 24"), ("it", "Leclerc sale in P2")]
     assert segments("Piastri sale in P1; Norris ai box") == [("it", "Piastri sale in P1, Norris ai box")]
-    v, skipped = latest([{"session_key": SESSION, "text": "a"}, {"session_key": 1, "text": "x"}, {"session_key": SESSION, "text": "b"}])
+    v, skipped = latest([{"text": "a"}, {"text": ""}, {"text": "b"}])
     assert v["text"] == "b" and skipped == 1
     d = Path(tempfile.mkdtemp())
     for i in range(5):

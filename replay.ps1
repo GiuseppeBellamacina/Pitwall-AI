@@ -1,16 +1,17 @@
 <#
 .SYNOPSIS
-  Replays the race from the start: resets Kafka, Spark checkpoints and Elasticsearch, then restarts.
+  Replays the race playlist from the start: resets Kafka, Spark checkpoints and Elasticsearch, then restarts.
   The race cache (./data) and the Ollama model are kept.
 .EXAMPLE
-  .\replay.ps1                 # from the start, speed from .env
+  .\replay.ps1                 # playlist from the start (RACES in .env), speed from .env
   .\replay.ps1 -Speed 2        # slower (1 = real time)
   .\replay.ps1 -StartAt 20     # skip the first 20 race minutes
-  .\replay.ps1 -Session 9515   # another race (Imola 2024)
+  .\replay.ps1 -Session 9515   # only Imola 2024, in a loop
+  .\replay.ps1 -Session "9523,9590,9515"   # back to the default playlist (Monaco, Monza, Imola)
   .\replay.ps1 -GPU -Lite      # same options as start.ps1
   .\replay.ps1 -List           # list available races (year with -Year, default 2024)
 #>
-param([double]$Speed, [double]$StartAt, [int]$Session, [switch]$GPU, [switch]$Lite, [switch]$List, [int]$Year = 2024)
+param([double]$Speed, [double]$StartAt, [string]$Session, [switch]$GPU, [switch]$Lite, [switch]$List, [int]$Year = 2024)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
@@ -33,7 +34,7 @@ function Set-EnvValue($key, $value) {
 }
 if ($PSBoundParameters.ContainsKey("Speed"))   { Set-EnvValue "SPEED" $Speed }
 if ($PSBoundParameters.ContainsKey("StartAt")) { Set-EnvValue "START_AT_MIN" $StartAt }
-if ($PSBoundParameters.ContainsKey("Session")) { Set-EnvValue "SESSION_KEY" $Session }
+if ($PSBoundParameters.ContainsKey("Session")) { Set-EnvValue "RACES" $Session }
 
 Write-Host "Stopping services and resetting race state..." -ForegroundColor Cyan
 & "$PSScriptRoot\stop.ps1"
