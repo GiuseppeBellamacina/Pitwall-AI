@@ -111,12 +111,30 @@ On Windows there are three PowerShell scripts in the project folder:
 
 **Voice.** On the laptop the voice is Piper (CPU), with an English voice for race-control messages left in English. With `-GPU` it uses Chatterbox Multilingual: a more natural voice with adjustable tone (`TTS_EXAGGERATION`). Putting `voices/telecronista.wav` (10 seconds of speech) makes the commentator clone that voice. Commentary stays template-based (`COMMENTARY_LLM=false`): the LLM is used by the race engineer.
 
-### Backend on the home PC, UI from the laptop
+### Remote server: backend on one machine, UI from another
 
-The browser talks only to the gateway, so you just need to reach **one port, 3000**.
-- **[Tailscale](https://tailscale.com)** (recommended, free for personal use): install it on the home PC and the laptop with the same account, then open `http://<home-pc-name>:3000`. It is a private VPN, exposes nothing to the internet and works from any network.
-- **Cloudflare quick tunnel**, to show the demo to someone: on the home PC `cloudflared tunnel --url http://localhost:3000` gives a public, temporary `https://….trycloudflare.com` URL, no account needed.
+Everything heavy runs on the server: replay, Spark, LLM, **speech synthesis** (the browser only plays the WAV files it receives), ghost lap, strategy and all 3D geometry (`geo` triangulates the buildings into `buildings.glb` and samples the trees). The client only needs a browser: it downloads ~2 MB once (scene, buildings, satellite; cached) and renders.
+
+**On the server** (Linux with Docker, or Windows with Docker Desktop):
+
+```bash
+git clone <repo> pitwall && cd pitwall
+cp -r <laptop>/data ./data          # optional: reuse the cached races (avoids the OpenF1 live-session lockout)
+./start.sh            # Linux/macOS   (--gpu on an NVIDIA server, --lite for less RAM)
+.\start.ps1           # Windows       (-GPU, -Lite)
+```
+
+`./replay.sh` and `./stop.sh` mirror the PowerShell scripts (`--speed`, `--start-at`, `--session`, `--list [YEAR]`, `--gpu`, `--lite`).
+
+**Ports.** Browsers need only **port 3000** (`UI_PORT`). Kafka UI, Kibana and Elasticsearch listen on `127.0.0.1` of the server by default (`ADMIN_BIND`), so they are never exposed by accident; reach them with an SSH tunnel (`ssh -L 5601:localhost:5601 -L 8080:localhost:8080 <server>`) or set `ADMIN_BIND=0.0.0.0` on a trusted LAN.
+
+**Reaching the UI from another PC:**
+- **Same LAN:** `http://<server-name-or-ip>:3000`.
+- **[Tailscale](https://tailscale.com)** (recommended, free for personal use): install it on the server and the client with the same account, then open `http://<server-name>:3000`. Private VPN, nothing exposed to the internet, works from any network.
+- **Cloudflare quick tunnel**, to show the demo to someone: on the server `cloudflared tunnel --url http://localhost:3000` gives a temporary public `https://….trycloudflare.com` URL (WebSocket included). When the UI is public, set `BASIC_AUTH=user:password` in `.env`: the gateway then asks for a password on every request, WebSocket included.
 - VS Code port forwarding works too, but is tied to the editor session.
+
+**Weak clients.** The 3D view has a *Grafica: Alta / Leggera* switch. *Leggera* (chosen automatically on clients with ≤ 4 cores or ≤ 4 GB of memory) turns off shadows, renders at 1x, uses the 2048 px satellite image and fewer trees. Live data over WebSocket is batched every 200 ms and compressed (permessage-deflate).
 
 Or manually:
 
@@ -156,6 +174,9 @@ The first start is slow because:
 | `COMMENTARY_EVERY` | `8` | Minimum seconds between two commentary lines. |
 | `COMMENTARY_LLM` | `false` | `true` lets the LLM rephrase the commentary (requires `-GPU`). |
 | `TTS_EXAGGERATION` | `0.6` | Chatterbox voice tone (`-GPU` only): 0.3 flat, 0.9 emphatic. |
+| `UI_BIND` / `UI_PORT` | `0.0.0.0` / `3000` | Where the UI listens: the only port clients need. |
+| `ADMIN_BIND` | `127.0.0.1` | Kafka UI, Kibana, Elasticsearch: server-only by default; `0.0.0.0` on a trusted LAN. |
+| `BASIC_AUTH` | (unset) | `user:password` to protect the UI (HTTP and WebSocket) when it is reachable from the internet. |
 
 ### Starting over / changing race
 

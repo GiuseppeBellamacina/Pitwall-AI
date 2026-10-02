@@ -1,5 +1,6 @@
 // Gateway / BFF: the browser's single entry point.
 // Kafka -> in-memory materialized view + WebSocket fan-out; /api/ask = request-reply over Kafka; /api/history = ES query.
+import { timingSafeEqual } from "node:crypto";
 import { Kafka, logLevel } from "kafkajs";
 import { Ghosts } from "./ghost";
 
@@ -7,6 +8,8 @@ const SESSION = Number(process.env.SESSION_KEY ?? 9590);
 const ES = process.env.ES ?? "http://elasticsearch:9200";
 const GEO = process.env.GEO ?? "http://geo:8000";
 const TTS = process.env.TTS ?? "http://tts:8000";
+// Optional HTTP Basic auth ("user:password") for a server reachable from the internet; unset = open (LAN/Tailscale).
+const AUTH = process.env.BASIC_AUTH ? `Basic ${Buffer.from(process.env.BASIC_AUTH).toString("base64")}` : null;
 const kafka = new Kafka({ clientId: "gateway", brokers: [process.env.KAFKA ?? "kafka:9092"], logLevel: logLevel.WARN });
 const producer = kafka.producer();
 const consumer = kafka.consumer({ groupId: `gateway-${crypto.randomUUID()}` }); // private group: every gateway instance sees every message
@@ -60,17 +63,22 @@ const server = Bun.serve({
   port: 3000,
   async fetch(req, srv) {
     const url = new URL(req.url);
+    if (url.pathname === "/health") return Response.json({ ok: true }); // container healthcheck: never behind auth
+    if (!authorized(req)) return new Response("Autenticazione richiesta", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="PitWall"' } });
     if (url.pathname === "/ws") return srv.upgrade(req) ? undefined : new Response("upgrade failed", { status: 400 });
     if (url.pathname === "/api/ask" && req.method === "POST") return ask((await req.json()).question);
     if (url.pathname === "/api/history") return history(Number(url.searchParams.get("driver")));
-    if (url.pathname === "/api/scene") return proxy(`${GEO}/scene.json`, true);
-    if (url.pathname === "/api/satellite.jpg") return proxy(`${GEO}/satellite.jpg`);
-    if (url.pathname.startsWith("/api/audio/")) return proxy(`${TTS}/${url.pathname.split("/").pop()}`);
-    if (url.pathname === "/health") return Response.json({ ok: true });
+    // the scene changes with the session: always revalidate; versioned assets (?v=) are immutable
+    if (url.pathname === "/api/scene") return proxy(`${GEO}/scene.json`, { gzip: true, cache: "no-cache" });
+    if (url.pathname === "/api/buildings.glb") return proxy(`${GEO}/buildings.glb`, { gzip: true, cache: IMMUTABLE });
+    if (url.pathname === "/api/satellite.jpg") return proxy(`${GEO}/satellite.jpg`, { cache: IMMUTABLE });
+    if (url.pathname === "/api/satellite-low.jpg") return proxy(`${GEO}/satellite-low.jpg`, { cache: IMMUTABLE });
+    if (url.pathname.startsWith("/api/audio/")) return proxy(`${TTS}/${url.pathname.split("/").pop()}`, { cache: IMMUTABLE });
     const file = Bun.file(`public${url.pathname === "/" ? "/index.html" : url.pathname}`);
     return new Response((await file.exists()) ? file : Bun.file("public/index.html"));
   },
   websocket: {
+    perMessageDeflate: true, // JSON batches compress well: less bandwidth when the UI is remote
     open(ws) { ws.subscribe("live"); ws.send(JSON.stringify({ topic: "snapshot", data: view })); },
     message() {},
   },
@@ -92,16 +100,31 @@ async function ask(question: string) {
   return Response.json(await reply);
 }
 
+const IMMUTABLE = "public, max-age=31536000, immutable";
+
+/**
+ * Checks the optional Basic auth credentials (constant-time comparison).
+ * Browsers resend the cached credentials for same-origin requests, WebSocket upgrade included.
+ * @param req incoming request
+ * @returns true if auth is disabled or the credentials match
+ */
+function authorized(req: Request) {
+  if (!AUTH) return true;
+  const got = Buffer.from(req.headers.get("authorization") ?? "");
+  const want = Buffer.from(AUTH);
+  return got.length === want.length && timingSafeEqual(got, want);
+}
+
 /**
  * Proxies an internal service so the browser only talks to the gateway.
  * @param target internal URL
- * @param gzip compress the body (used for the large scene JSON)
+ * @param opts `gzip` compresses the body (scene JSON, GLB); `cache` is the Cache-Control value
  */
-async function proxy(target: string, gzip = false) {
+async function proxy(target: string, opts: { gzip?: boolean; cache?: string } = {}) {
   const r = await fetch(target).catch(() => null);
   if (!r?.ok) return new Response(null, { status: r?.status ?? 502 });
-  const headers: Record<string, string> = { "Content-Type": r.headers.get("Content-Type") ?? "application/octet-stream", "Cache-Control": "max-age=3600" };
-  if (!gzip) return new Response(r.body, { headers });
+  const headers: Record<string, string> = { "Content-Type": r.headers.get("Content-Type") ?? "application/octet-stream", "Cache-Control": opts.cache ?? "no-cache" };
+  if (!opts.gzip) return new Response(r.body, { headers });
   return new Response(Bun.gzipSync(new Uint8Array(await r.arrayBuffer())), { headers: { ...headers, "Content-Encoding": "gzip" } });
 }
 

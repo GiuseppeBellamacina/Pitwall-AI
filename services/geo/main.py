@@ -10,7 +10,7 @@ applies Cache-Aside on the same folder: the scene is built once, then served fro
 3. Buildings, woods, water (OSM), elevation (Terrarium) and satellite imagery (Esri), all
    converted to F1 coordinates.
 
-Endpoints: GET /health, /scene.json (503 while building), /satellite.jpg.
+Endpoints: GET /health, /scene.json (503 while building), /satellite.jpg, /satellite-low.jpg, /buildings.glb.
 """
 import io, json, math, os, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,6 +27,7 @@ OVERPASS = ["https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://
             "https://overpass.private.coffee/api/interpreter"]
 MARGIN = 800      # metres of context around the track
 SAT_ZOOM = 17     # ~1 m/pixel
+ELEV = 2          # terrain height exaggeration; sent to the client so both use the same value
 GRID = 96         # terrain grid resolution
 ATTRIBUTION = "Tracciato © MultiViewer · mappa © OpenStreetMap contributors · rilievo Mapzen Terrarium · satellite © Esri, Maxar, Earthstar Geographics"
 
@@ -534,8 +535,124 @@ def sample_tiles(lat_s, lat_n, lon_w, lon_e, glat, glon, z, url, decode, cache: 
 
 
 # ---------- HTTP service ----------
+def height_at(terrain: dict, x, y):
+    """Bilinear terrain height (meters, exaggerated by ELEV) at F1 coordinates.
+
+    Mirrors the client's sampler so server-built geometry sits exactly on the client terrain.
+
+    Args:
+        terrain: The scene's terrain grid (bounds, cols, rows, row-major heights).
+        x: F1 x coordinate(s).
+        y: F1 y coordinate(s).
+
+    Returns:
+        Height(s) in meters.
+    """
+    h = np.asarray(terrain["heights"], float).reshape(terrain["rows"], terrain["cols"])
+    fx = np.clip((np.asarray(x, float) - terrain["minX"]) / (terrain["maxX"] - terrain["minX"]), 0, 1) * (terrain["cols"] - 1)
+    fy = np.clip((np.asarray(y, float) - terrain["minY"]) / (terrain["maxY"] - terrain["minY"]), 0, 1) * (terrain["rows"] - 1)
+    i, j = np.minimum(fx.astype(int), terrain["cols"] - 2), np.minimum(fy.astype(int), terrain["rows"] - 2)
+    u, v = fx - i, fy - j
+    return ((h[j, i] * (1 - u) + h[j, i + 1] * u) * (1 - v) + (h[j + 1, i] * (1 - u) + h[j + 1, i + 1] * u) * v) * ELEV
+
+
+def buildings_glb(geo: dict) -> bytes:
+    """Extrude and triangulate all OSM buildings into a single binary glTF mesh.
+
+    Done on the server so the browser only uploads ready-made geometry to the GPU instead of
+    triangulating thousands of footprints (about 2 s of main-thread work on a laptop).
+    Vertices are in three.js world coordinates: (x·S, height, -y·S). No normals are stored:
+    the client uses flat shading, which derives face normals in the shader (smaller file).
+
+    Args:
+        geo: The scene's `geo` section (scale, terrain, buildings).
+
+    Returns:
+        GLB bytes containing one mesh node named "buildings".
+    """
+    import shapely
+    import trimesh
+
+    s, parts = geo["scale"], []
+    to_world = np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]], float)  # (x, y, z) -> (x, z, -y)
+    for b in geo["buildings"]:
+        if len(b["pts"]) < 3:
+            continue
+        poly = shapely.make_valid(shapely.Polygon(np.asarray(b["pts"], float) * s))
+        polys = [poly] if poly.geom_type == "Polygon" else [g for g in getattr(poly, "geoms", []) if g.geom_type == "Polygon"]
+        base = float(height_at(geo["terrain"], b["pts"][0][0], b["pts"][0][1])) - 0.5
+        for p in polys:
+            if p.area < 1:
+                continue
+            m = trimesh.creation.extrude_polygon(p, b["h"])
+            m.apply_transform(to_world)
+            m.apply_translation([0, base, 0])
+            parts.append(m)
+    mesh = trimesh.util.concatenate(parts)
+    return trimesh.Scene({"buildings": mesh}).export(file_type="glb", include_normals=False)
+
+
+def tree_spots(geo: dict, limit=7000, per_m2=120.0) -> list:
+    """Sample tree positions inside the OSM woods (deterministic, seeded).
+
+    Args:
+        geo: The scene's `geo` section (scale, woods).
+        limit: Maximum number of trees.
+        per_m2: One tree every `per_m2` square meters of bounding box.
+
+    Returns:
+        List of [x, y, scale, hue, lightness] in F1 coordinates, ready for an InstancedMesh.
+    """
+    import shapely
+
+    rng, out, s = np.random.default_rng(7), [], geo["scale"]
+    for pts in geo["woods"]:
+        if len(pts) < 3 or len(out) >= limit:
+            continue
+        poly = shapely.make_valid(shapely.Polygon(pts))
+        (x0, y0), (x1, y1) = np.min(pts, 0), np.max(pts, 0)
+        n = min(int((x1 - x0) * (y1 - y0) * s * s / per_m2), limit - len(out))
+        xs, ys = rng.uniform(x0, x1, n), rng.uniform(y0, y1, n)
+        keep = shapely.contains_xy(poly, xs, ys)
+        for x, y in zip(xs[keep], ys[keep]):
+            out.append([round(float(x)), round(float(y)), round(float(rng.uniform(0.7, 1.3)), 2),
+                        round(float(rng.uniform(0.28, 0.34)), 3), round(float(rng.uniform(0.2, 0.28)), 3)])
+    return out[:limit]
+
+
+def client_payload(scene: dict, cache: Path) -> bytes:
+    """Prepare everything the browser needs, doing all heavy geometry work on the server.
+
+    Creates (once, cached) buildings.glb and satellite-low.jpg, replaces the raw building and
+    wood polygons with the GLB URL and the sampled tree list, and exposes ELEV so client and
+    server share one value.
+
+    Args:
+        scene: The full scene as stored in scene.json.
+        cache: Session cache directory.
+
+    Returns:
+        JSON bytes served at /scene.json.
+    """
+    geo = scene.get("geo")
+    if geo:
+        glb = cache / "buildings.glb"
+        if not glb.exists():
+            glb.write_bytes(buildings_glb(geo))
+        low = cache / "satellite-low.jpg"
+        if not low.exists() and (cache / "satellite.jpg").exists():
+            img = Image.open(cache / "satellite.jpg")
+            img.thumbnail((2048, 2048))
+            img.save(low, quality=82)
+        version = int(glb.stat().st_mtime)
+        geo = {k: v for k, v in geo.items() if k not in ("buildings", "woods")}
+        geo.update(elev=ELEV, trees=tree_spots(scene["geo"]), buildingsUrl=f"/api/buildings.glb?v={version}",
+                   satellite=f"/api/satellite.jpg?v={version}", satelliteLow=f"/api/satellite-low.jpg?v={version}")
+    return json.dumps({**scene, "geo": geo} if geo else scene).encode()
+
+
 def worker():
-    """Build the scene in the background (Cache-Aside) and load it into `state`.
+    """Build the scene in the background (Cache-Aside) and load the client payload into `state`.
 
     The scene is built only if scene.json is missing, written via a temporary file and an
     atomic rename. Failures are stored in `state["error"]`.
@@ -549,7 +666,7 @@ def worker():
             tmp = f.with_suffix(".tmp")
             tmp.write_text(json.dumps(build(cache)))
             tmp.rename(f)
-        state["scene"] = f.read_bytes()
+        state["scene"] = client_payload(json.loads(f.read_text()), cache)
         print(f"scene ready ({len(state['scene']) // 1024} KB)", flush=True)
     except Exception as e:
         state["error"] = repr(e)
@@ -568,8 +685,10 @@ class Handler(BaseHTTPRequestHandler):
             if state["scene"]:
                 return self.reply(200, state["scene"], "application/json")
             return self.reply(503 if not state["error"] else 404, json.dumps({"error": state["error"] or "building"}).encode(), "application/json")
-        if self.path == "/satellite.jpg" and (cache / "satellite.jpg").exists():
-            return self.reply(200, (cache / "satellite.jpg").read_bytes(), "image/jpeg")
+        assets = {"/satellite.jpg": "image/jpeg", "/satellite-low.jpg": "image/jpeg", "/buildings.glb": "model/gltf-binary"}
+        path = self.path.split("?")[0]  # ?v=... is only a cache-busting version
+        if path in assets and (cache / path[1:]).exists():
+            return self.reply(200, (cache / path[1:]).read_bytes(), assets[path])
         self.reply(404, b"not found", "text/plain")
 
     def reply(self, code, body, ctype):
@@ -607,6 +726,14 @@ def selftest():
     assert err < 5 and abs(s - 0.1) < 0.002 and np.allclose(R2, R, atol=0.01), (err, s, R2)
     # Terrarium: (128, 0, 0) = 0 m
     assert terrarium(Image.new("RGB", (1, 1), (128, 0, 0)))[0, 0] == 0
+    # client assets: terrain sampler, building GLB, tree sampling
+    terrain = {"minX": 0, "maxX": 10, "minY": 0, "maxY": 10, "cols": 2, "rows": 2, "heights": [0, 10, 0, 10]}
+    assert abs(float(height_at(terrain, 5, 5)) - 5 * ELEV) < 1e-9
+    geo = {"scale": 0.1, "terrain": terrain, "buildings": [{"pts": [[0, 0], [200, 0], [200, 200], [0, 200]], "h": 12}],
+           "woods": [[[0, 0], [1000, 0], [1000, 1000], [0, 1000]]]}
+    assert buildings_glb(geo)[:4] == b"glTF"
+    trees = tree_spots(geo)
+    assert 0 < len(trees) <= 7000 and all(0 <= t[0] <= 1000 for t in trees) and trees == tree_spots(geo)  # deterministic
     print("selftest ok")
 
 

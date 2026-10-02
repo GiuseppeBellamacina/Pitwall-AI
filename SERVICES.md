@@ -85,6 +85,7 @@ MultiViewer + OSM + Esri ─► geo ──┐
 3. It downloads from OSM buildings with height, woods and water, and the real corner names ("Variante del Rettifilo", "Lesmo 1", "Curva Alboreto"…).
 4. It downloads terrain from Terrarium tiles and satellite imagery from Esri tiles.
 5. It converts everything into the F1 coordinate system and computes the north/east directions needed for the sun.
+6. It does the heavy geometry for the browser: it extrudes and triangulates all buildings into one `buildings.glb` (already in world coordinates, ~0.5 MB gzipped), samples the tree positions, and makes a 2048 px satellite copy for weak clients. The browser only uploads ready-made geometry to the GPU.
 
 **Why.** This is what makes the 3D view different from the usual maps: the race runs in the real place. It is built once and then read from the cache (Cache-Aside); the often overloaded Overpass servers are handled with multiple mirrors and retries.
 
@@ -168,7 +169,9 @@ Text is split into Italian/English segments: race-control messages left in Engli
 - consumes Kafka and keeps an in-memory view, sent as a snapshot to every new browser;
 - streams updates over WebSocket. For positions, telemetry and ghost it sends only the latest value per driver, every 200 ms (conflation);
 - computes the **ghost lap and live delta** (`ghost.ts`);
-- exposes `/api/ask` (request-reply over Kafka), `/api/history` (Elasticsearch), `/api/scene` (to `geo`) and `/api/audio` (to `tts`);
+- exposes `/api/ask` (request-reply over Kafka), `/api/history` (Elasticsearch), `/api/scene`, `/api/buildings.glb`, `/api/satellite*.jpg` (to `geo`) and `/api/audio` (to `tts`); versioned assets are served as immutable, so a remote client downloads them once;
+- compresses WebSocket messages (permessage-deflate) and the scene/GLB (gzip), for UIs opened over the internet;
+- optionally asks for a password (`BASIC_AUTH`) on every request, WebSocket included;
 - serves the built React UI.
 
 The UI (React + three.js) offers:

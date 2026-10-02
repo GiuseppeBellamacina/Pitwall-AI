@@ -28,17 +28,21 @@ Write-Host "Starting PitWall$(if ($GPU) { ' with GPU (LLM + Chatterbox voice)' }
 docker compose @files up -d --build @services
 if ($LASTEXITCODE -ne 0) { throw "docker compose up failed" }
 
+$port = (Select-String -Path .env -Pattern '^UI_PORT=(\d+)' | Select-Object -First 1).Matches.Groups[1].Value
+if (-not $port) { $port = 3000 }
+
 Write-Host "Waiting for the gateway..." -NoNewline
 for ($i = 0; $i -lt 120; $i++) {
-    try { Invoke-WebRequest http://localhost:3000/health -UseBasicParsing -TimeoutSec 2 | Out-Null; break } catch { Write-Host "." -NoNewline; Start-Sleep 2 }
+    try { Invoke-WebRequest "http://localhost:$port/health" -UseBasicParsing -TimeoutSec 2 | Out-Null; break } catch { Write-Host "." -NoNewline; Start-Sleep 2 }
 }
 Write-Host ""
 docker compose @files ps --format "table {{.Service}}\t{{.Status}}"
 
 Write-Host ""
-Write-Host "PitWall    http://localhost:3000" -ForegroundColor Green
+Write-Host "PitWall    http://localhost:$port" -ForegroundColor Green
+Write-Host "From another PC: http://$($env:COMPUTERNAME.ToLower()):$port (LAN or Tailscale; see README, 'Remote server')"
 if (-not $Lite) {
-    Write-Host "Kafka UI   http://localhost:8080"
+    Write-Host "Kafka UI   http://localhost:8080   (server-only unless ADMIN_BIND is set)"
     Write-Host "Kibana     http://localhost:5601"
 }
 Write-Host "If the race has already finished, replay it with .\replay.ps1"

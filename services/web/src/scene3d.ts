@@ -1,9 +1,9 @@
 // 3D scene builders. Convention: F1 coordinates (x, y) -> three (x·S, height, -y·S), S = meters per F1 unit.
 import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Driver, Scene } from "./live";
 
-const ELEV = 2;      // terrain height exaggeration
 export const CAR_SCALE = 2; // cars slightly larger than life, to be visible from above
 const TRACK_W = 12;  // track width in meters
 
@@ -19,6 +19,7 @@ export type Ground = { S: number; height: (x: number, y: number) => number };
 export function ground(scene: Scene | null): Ground {
   const S = scene?.geo?.scale ?? 0.1;
   const t = scene?.geo?.terrain;
+  const elev = scene?.geo?.elev ?? 2; // height exaggeration decided by the server (same value used for buildings.glb)
   if (!t) return { S, height: () => 0 };
   return {
     S,
@@ -27,7 +28,7 @@ export function ground(scene: Scene | null): Ground {
       const fy = Math.min(Math.max((y - t.minY) / (t.maxY - t.minY), 0), 1) * (t.rows - 1);
       const i = Math.min(Math.floor(fx), t.cols - 2), j = Math.min(Math.floor(fy), t.rows - 2);
       const u = fx - i, v = fy - j, h = (a: number, b: number) => t.heights[b * t.cols + a];
-      return ((h(i, j) * (1 - u) + h(i + 1, j) * u) * (1 - v) + (h(i, j + 1) * (1 - u) + h(i + 1, j + 1) * u) * v) * ELEV;
+      return ((h(i, j) * (1 - u) + h(i + 1, j) * u) * (1 - v) + (h(i, j + 1) * (1 - u) + h(i + 1, j + 1) * u) * v) * elev;
     },
   };
 }
@@ -37,9 +38,10 @@ export const at = (g: Ground, x: number, y: number, lift = 0) => new THREE.Vecto
 
 /**
  * Terrain mesh with relief and satellite texture (UVs computed by `geo` on the grid).
+ * @param satellite texture URL (full or low resolution, depending on the graphics quality)
  * @returns a shadow-receiving mesh; the texture is applied once loaded
  */
-export function makeTerrain(scene: Scene, g: Ground) {
+export function makeTerrain(scene: Scene, g: Ground, satellite?: string) {
   const t = scene.geo!.terrain;
   const pos: number[] = [], idx: number[] = [];
   for (let j = 0; j < t.rows; j++)
@@ -58,8 +60,8 @@ export function makeTerrain(scene: Scene, g: Ground) {
   geo.setIndex(idx);
   geo.computeVertexNormals();
   const mat = new THREE.MeshStandardMaterial({ color: "#8a9a7a", roughness: 1 });
-  if (scene.geo!.satellite) {
-    new THREE.TextureLoader().load(scene.geo!.satellite, (tex) => {
+  if (satellite) {
+    new THREE.TextureLoader().load(satellite, (tex) => {
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = 8;
       mat.map = tex;
@@ -289,54 +291,38 @@ export function makeBoards(scene: Scene, g: Ground) {
 /** Polygon in F1 coordinates to a scaled THREE.Shape. */
 const toShape = (pts: number[][], S: number) => new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x * S, y * S)));
 
-/** OSM buildings extruded to their real height, merged into a single mesh (one draw call). */
-export function makeBuildings(scene: Scene, g: Ground) {
-  const geos: THREE.BufferGeometry[] = [];
-  for (const b of scene.geo!.buildings) {
-    if (b.pts.length < 3) continue;
-    const geo = new THREE.ExtrudeGeometry(toShape(b.pts, g.S), { depth: b.h, bevelEnabled: false });
-    geo.rotateX(-Math.PI / 2); // extrude upward; F1 (x, y) -> three (x, -z)
-    const [cx, cy] = b.pts[0];
-    geo.translate(0, g.height(cx, cy) - 0.5, 0);
-    geos.push(geo.index ? geo.toNonIndexed() : geo);
-  }
-  if (!geos.length) return new THREE.Group();
-  const mesh = new THREE.Mesh(mergeGeometries(geos), new THREE.MeshStandardMaterial({ color: "#d6d2c8", roughness: 0.85 }));
-  mesh.castShadow = mesh.receiveShadow = true;
-  return mesh;
+/**
+ * OSM buildings, extruded and triangulated by the `geo` service into one GLB mesh (already in
+ * world coordinates): the browser only uploads it to the GPU. Flat shading derives the face
+ * normals in the shader, which is why the file carries none.
+ * @param url versioned GLB URL from the scene
+ * @returns a group that receives the mesh once downloaded
+ */
+export function loadBuildings(url: string) {
+  const grp = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color: "#d6d2c8", roughness: 0.85, flatShading: true });
+  new GLTFLoader().load(url, (gltf) => {
+    gltf.scene.traverse((o) => {
+      if (o instanceof THREE.Mesh) { o.material = mat; o.castShadow = o.receiveShadow = true; }
+    });
+    grp.add(gltf.scene);
+  });
+  return grp;
 }
 
-/** Point-in-polygon test (ray casting). */
-function inside([x, y]: number[], poly: number[][]) {
-  let ok = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, yi] = poly[i], [xj, yj] = poly[j];
-    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) ok = !ok;
-  }
-  return ok;
-}
-
-/** Trees in OSM woods: InstancedMesh of cones, one per ~120 m², at most 7000, with a seeded RNG. */
-export function makeTrees(scene: Scene, g: Ground) {
-  const spots: number[][] = [];
-  let seed = 7;
-  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  for (const poly of scene.geo!.woods) {
-    const xs = poly.map((p) => p[0]), ys = poly.map((p) => p[1]);
-    const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-    const area = (x1 - x0) * (y1 - y0) * g.S * g.S;
-    for (let k = 0; k < area / 120 && spots.length < 7000; k++) {
-      const p = [x0 + rnd() * (x1 - x0), y0 + rnd() * (y1 - y0)];
-      if (inside(p, poly)) spots.push(p);
-    }
-  }
-  const mesh = new THREE.InstancedMesh(new THREE.ConeGeometry(3.2, 11, 7).translate(0, 5.5, 0), new THREE.MeshStandardMaterial({ roughness: 0.9 }), spots.length);
+/**
+ * Trees in the OSM woods as one InstancedMesh of cones. Positions, sizes and colors are sampled
+ * by the `geo` service; here only the instance matrices are filled.
+ * @param limit maximum number of trees (lower with the low graphics preset)
+ */
+export function makeTrees(scene: Scene, g: Ground, limit = Infinity) {
+  const trees = scene.geo!.trees.slice(0, limit);
+  const mesh = new THREE.InstancedMesh(new THREE.ConeGeometry(3.2, 11, 7).translate(0, 5.5, 0), new THREE.MeshStandardMaterial({ roughness: 0.9 }), trees.length);
   const m = new THREE.Matrix4(), c = new THREE.Color();
-  spots.forEach(([x, y], i) => {
-    const s = 0.7 + rnd() * 0.6;
+  trees.forEach(([x, y, s, hue, light], i) => {
     m.makeScale(s, s, s).setPosition(at(g, x, y));
     mesh.setMatrixAt(i, m);
-    mesh.setColorAt(i, c.setHSL(0.28 + rnd() * 0.06, 0.45, 0.2 + rnd() * 0.08));
+    mesh.setColorAt(i, c.setHSL(hue, 0.45, light));
   });
   mesh.castShadow = true;
   return mesh;
@@ -370,10 +356,16 @@ export function makeRain() {
 /** Tyre sidewall color per compound. */
 export const TYRE_COLOR: Record<string, string> = { SOFT: "#e8231c", MEDIUM: "#ffd400", HARD: "#f2f2f2", INTERMEDIATE: "#2fb34a", WET: "#2a6bd6" };
 
-let G: Record<string, THREE.BufferGeometry> | null = null;
-/** Geometries shared by all cars, created once. Units: meters, +Z forward, Y up. */
+type CarPart = "body" | "carbon" | "rubber" | "rim" | "band" | "plate";
+let CAR: Record<CarPart, THREE.BufferGeometry> | null = null;
+
+/**
+ * Car geometry, built once and shared by every car: all parts are baked into one merged geometry
+ * per material. A car is therefore 6 meshes (6 draw calls) instead of ~35, which is what keeps
+ * the per-frame cost low on modest clients. Units: meters, +Z forward, Y up.
+ */
 function carGeometries() {
-  if (G) return G;
+  if (CAR) return CAR;
   const box = (w: number, h: number, l: number) => new THREE.BoxGeometry(w, h, l);
   // engine cover: side profile (high airbox in front, sloping back), extruded across the width
   const cover = new THREE.Shape([[0.2, 0.18], [0.25, 0.98], [-0.35, 0.98], [-1.9, 0.5], [-2.05, 0.2]].map(([z, y]) => new THREE.Vector2(z, y)));
@@ -381,20 +373,49 @@ function carGeometries() {
   coverGeo.rotateY(-Math.PI / 2).translate(0.31, 0, 0); // profile x -> forward; extrusion centered on the width
   const nose = new THREE.CylinderGeometry(0.07, 0.27, 1.75, 10).rotateX(Math.PI / 2);
   nose.scale(1, 0.62, 1);
-  const halo = new THREE.TorusGeometry(0.3, 0.035, 6, 18, Math.PI).rotateX(-Math.PI / 2);
-  G = {
-    cover: coverGeo, nose, halo,
-    tub: box(0.78, 0.5, 1.5), floor: box(1.45, 0.05, 3.7), pod: box(0.42, 0.36, 1.55), fin: box(0.025, 0.32, 0.95),
-    wingF: box(1.95, 0.04, 0.42), flapF: box(1.9, 0.03, 0.22), plateF: box(0.03, 0.24, 0.6),
-    wingR: box(1.0, 0.05, 0.34), flapR: box(1.0, 0.04, 0.2), plateR: box(0.03, 0.55, 0.62), pillar: box(0.06, 0.48, 0.08),
-    haloPost: box(0.05, 0.24, 0.05), arm: box(0.5, 0.03, 0.06),
-    tyreF: new THREE.CylinderGeometry(0.36, 0.36, 0.36, 22).rotateZ(Math.PI / 2),
-    tyreR: new THREE.CylinderGeometry(0.37, 0.37, 0.43, 22).rotateZ(Math.PI / 2),
-    rim: new THREE.CylinderGeometry(0.21, 0.21, 0.02, 16).rotateZ(Math.PI / 2),
-    band: new THREE.TorusGeometry(0.29, 0.03, 6, 22).rotateY(Math.PI / 2),
-    plate: new THREE.PlaneGeometry(0.34, 0.24),
+  const tyreF = new THREE.CylinderGeometry(0.36, 0.36, 0.36, 22).rotateZ(Math.PI / 2);
+  const tyreR = new THREE.CylinderGeometry(0.37, 0.37, 0.43, 22).rotateZ(Math.PI / 2);
+  const rim = new THREE.CylinderGeometry(0.21, 0.21, 0.02, 16).rotateZ(Math.PI / 2);
+  const band = new THREE.TorusGeometry(0.29, 0.03, 6, 22).rotateY(Math.PI / 2);
+  const plate = new THREE.PlaneGeometry(0.34, 0.24);
+
+  const parts: Record<CarPart, THREE.BufferGeometry[]> = { body: [], carbon: [], rubber: [], rim: [], band: [], plate: [] };
+  /** Copies `geo` into the `part` bucket, rotated (x, then y) and translated. */
+  const put = (part: CarPart, geo: THREE.BufferGeometry, x: number, y: number, z: number, rx = 0, ry = 0) => {
+    const g = (geo.index ? geo.toNonIndexed() : geo.clone()).rotateX(rx).rotateY(ry).translate(x, y, z);
+    g.deleteAttribute("uv"); // only the number plates are textured; keeps every bucket mergeable
+    parts[part].push(g);
   };
-  return G;
+  put("carbon", box(1.45, 0.05, 3.7), 0, 0.08, -0.2);
+  put("body", box(0.78, 0.5, 1.5), 0, 0.42, 0.55);
+  put("body", nose, 0, 0.3, 2.05);
+  put("body", coverGeo, 0, 0, 0);
+  put("body", box(0.025, 0.32, 0.95), 0, 0.98, -1.25);
+  for (const s of [-1, 1]) {
+    put("body", box(0.42, 0.36, 1.55), s * 0.56, 0.33, -0.25);
+    put("carbon", box(0.03, 0.24, 0.6), s * 0.97, 0.17, 2.72);
+    put("carbon", box(0.03, 0.55, 0.62), s * 0.5, 0.82, -2.2);
+    put("carbon", box(0.5, 0.03, 0.06), s * 0.55, 0.33, 1.6);
+    put("carbon", box(0.5, 0.03, 0.06), s * 0.55, 0.36, -1.6);
+    for (const [z, tyre] of [[1.6, tyreF], [-1.6, tyreR]] as const) {
+      const x = s * (z > 0 ? 0.83 : 0.81), w = (z > 0 ? 0.18 : 0.215) + 0.005;
+      put("rubber", tyre, x, 0.36, z);
+      put("rim", rim, x + s * w, 0.36, z);
+      put("band", band, x + s * (w - 0.01), 0.36, z);
+    }
+  }
+  put("body", box(1.95, 0.04, 0.42), 0, 0.11, 2.75);
+  put("carbon", box(1.9, 0.03, 0.22), 0, 0.2, 2.6, -0.35);
+  put("carbon", box(1.0, 0.05, 0.34), 0, 0.95, -2.25);
+  put("body", box(1.0, 0.04, 0.2), 0, 1.07, -2.15, -0.3);
+  put("carbon", box(0.06, 0.48, 0.08), 0, 0.6, -2.12);
+  put("carbon", new THREE.TorusGeometry(0.3, 0.035, 6, 18, Math.PI).rotateX(-Math.PI / 2), 0, 0.84, 0.3);
+  put("carbon", box(0.05, 0.24, 0.05), 0, 0.73, 0.62);
+  // race-number plates keep their UVs: on the nose and on both sides of the fin
+  const plates = [plate.clone().scale(0.9, 0.9, 1).rotateX(-Math.PI / 2 + 0.12).translate(0, 0.42, 2.0),
+    ...[-1, 1].map((s) => plate.clone().rotateY((s * Math.PI) / 2).translate(s * 0.016, 1.0, -1.25))];
+  CAR = Object.fromEntries((Object.keys(parts) as CarPart[]).map((k) => [k, k === "plate" ? mergeGeometries(plates.map((g) => g.toNonIndexed())) : mergeGeometries(parts[k])])) as Record<CarPart, THREE.BufferGeometry>;
+  return CAR;
 }
 
 const CARBON = new THREE.MeshStandardMaterial({ color: "#16181b", roughness: 0.5, metalness: 0.3 });
@@ -418,54 +439,24 @@ function numberTexture(num: string, team: string) {
  * Procedural F1 car with team livery, race number and compound-colored tyre sidewalls.
  * @param d driver (livery, number, label)
  * @param ghost translucent ghost variant without number, label or shadows
- * @returns a wrapper group; `userData.tyreMat` is the sidewall material to recolor
+ * @returns a wrapper group; `userData.tyreMat` is the sidewall material to recolor and
+ *          `userData.label` the name sprite (absent for ghosts)
  */
 export function makeCar(d?: Driver, ghost = false) {
   const g = carGeometries();
   const teamHex = `#${d?.team_colour ?? "888888"}`;
   const fade = (m: THREE.MeshStandardMaterial) => (ghost ? Object.assign(m.clone(), { transparent: true, opacity: 0.3, depthWrite: false }) : m);
-  const body = fade(new THREE.MeshStandardMaterial({ color: teamHex, metalness: 0.35, roughness: 0.35 }));
-  const carbon = fade(CARBON), rubber = fade(RUBBER), rim = fade(RIM);
   const tyreMat = fade(new THREE.MeshStandardMaterial({ color: "#f2f2f2", roughness: 0.6 }));
+  const mats: [CarPart, THREE.Material][] = [
+    ["body", fade(new THREE.MeshStandardMaterial({ color: teamHex, metalness: 0.35, roughness: 0.35 }))],
+    ["carbon", fade(CARBON)], ["rubber", fade(RUBBER)], ["rim", fade(RIM)], ["band", tyreMat],
+  ];
+  if (!ghost && d) mats.push(["plate", new THREE.MeshBasicMaterial({ map: numberTexture(String(d.driver_number), teamHex) })]);
   const car = new THREE.Group();
-  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, rx = 0) => {
-    const m = new THREE.Mesh(geo, mat);
-    m.position.set(x, y, z);
-    m.rotation.x = rx;
-    m.castShadow = !ghost;
-    car.add(m);
-    return m;
-  };
-  add(g.floor, carbon, 0, 0.08, -0.2);
-  add(g.tub, body, 0, 0.42, 0.55);
-  add(g.nose, body, 0, 0.3, 2.05);
-  add(g.cover, body, 0, 0, 0);
-  add(g.fin, body, 0, 0.98, -1.25);
-  for (const s of [-1, 1]) {
-    add(g.pod, body, s * 0.56, 0.33, -0.25);
-    add(g.plateF, carbon, s * 0.97, 0.17, 2.72);
-    add(g.plateR, carbon, s * 0.5, 0.82, -2.2);
-    add(g.arm, carbon, s * 0.55, 0.33, 1.6);
-    add(g.arm, carbon, s * 0.55, 0.36, -1.6);
-    for (const [z, tyre] of [[1.6, g.tyreF], [-1.6, g.tyreR]] as const) {
-      const x = s * (z > 0 ? 0.83 : 0.81);
-      add(tyre, rubber, x, 0.36, z);
-      const w = (z > 0 ? 0.18 : 0.215) + 0.005;
-      add(g.rim, rim, x + s * w, 0.36, z);
-      add(g.band, tyreMat, x + s * (w - 0.01), 0.36, z);
-    }
-  }
-  add(g.wingF, body, 0, 0.11, 2.75);
-  add(g.flapF, carbon, 0, 0.2, 2.6, -0.35);
-  add(g.wingR, carbon, 0, 0.95, -2.25);
-  add(g.flapR, body, 0, 1.07, -2.15, -0.3);
-  add(g.pillar, carbon, 0, 0.6, -2.12);
-  add(g.halo, carbon, 0, 0.84, 0.3);
-  add(g.haloPost, carbon, 0, 0.73, 0.62);
-  if (!ghost && d) { // race number on the nose and both sides of the fin
-    const num = new THREE.MeshBasicMaterial({ map: numberTexture(String(d.driver_number), teamHex) });
-    add(g.plate, num, 0, 0.42, 2.0, -Math.PI / 2 + 0.12).scale.set(0.9, 0.9, 1);
-    for (const s of [-1, 1]) add(g.plate, num, s * 0.016, 1.0, -1.25).rotation.set(0, (s * Math.PI) / 2, 0);
+  for (const [part, mat] of mats) {
+    const mesh = new THREE.Mesh(g[part], mat);
+    mesh.castShadow = !ghost;
+    car.add(mesh);
   }
   car.scale.setScalar(CAR_SCALE);
   if (!ghost) {
@@ -479,11 +470,12 @@ export function makeCar(d?: Driver, ghost = false) {
     label.scale.set(0.07 / CAR_SCALE, 0.026 / CAR_SCALE, 1);
     label.position.y = 2.2;
     label.renderOrder = 10;
-    label.name = "label";
     car.add(label);
+    car.userData.label = label;
   }
   const wrapper = new THREE.Group();
   wrapper.add(car);
   wrapper.userData.tyreMat = tyreMat;
+  wrapper.userData.label = car.userData.label;
   return wrapper;
 }

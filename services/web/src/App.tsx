@@ -6,10 +6,13 @@ import PitSim from "./PitSim";
 import Tower from "./Tower";
 import TrackMap from "./TrackMap";
 import { useLive, useScene } from "./live";
-import type { CamMode } from "./Track3D";
+import type { CamMode, Quality } from "./Track3D";
 import { battles, neutralization } from "./strategy";
 
 const Track3D = lazy(() => import("./Track3D")); // three.js is loaded only when the 3D view is used
+/** Light graphics by default on modest clients (few cores or little memory): all heavy work stays on the server. */
+const autoQuality = (): Quality =>
+  (navigator.hardwareConcurrency ?? 8) <= 4 || ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) <= 4 ? "low" : "high";
 const CAMS: [CamMode, string][] = [["auto", "Regia"], ["chase", "Inseguimento"], ["onboard", "Onboard"], ["heli", "Elicottero"]];
 
 /** Reads a persisted UI preference, falling back to `d` when storage is unavailable. */
@@ -28,6 +31,8 @@ export default function App() {
   const [follow, setFollow] = useState(false);
   const [view, setView] = useState(saved("view", "3d"));
   const pick = (v: string) => { setView(v); save("view", v); };
+  const [quality, setQuality] = useState<Quality>(saved("quality", autoQuality()) as Quality);
+  const pickQuality = (q: Quality) => { setQuality(q); save("quality", q); };
   const [voice, setVoice] = useState(false);
   const [cam, setCam] = useState<CamMode>(saved("cam", "auto") as CamMode);
   const [shot, setShot] = useState("");
@@ -94,6 +99,12 @@ export default function App() {
             <button aria-pressed={view === "2d"} onClick={() => pick("2d")}>2D</button>
           </div>
           {view === "3d" && (
+            <div className="seg" role="group" aria-label="Qualità grafica">
+              <button aria-pressed={quality === "high"} onClick={() => pickQuality("high")} title="Ombre, satellite in alta risoluzione">Alta</button>
+              <button aria-pressed={quality === "low"} onClick={() => pickQuality("low")} title="Per PC poco potenti: niente ombre, meno alberi">Leggera</button>
+            </div>
+          )}
+          {view === "3d" && (
             <button className="cam" aria-pressed={follow} onClick={() => setFollow(!follow)}>
               {follow ? `Segui ${s.drivers[focus ?? -1]?.name_acronym ?? ""}` : "Camera libera"}
             </button>
@@ -108,7 +119,7 @@ export default function App() {
         </div>
         {view === "3d" ? (
           <Suspense fallback={<div className="map empty">Carico la vista 3D…</div>}>
-            <Track3D scene={scene} track={s.track} locations={s.locations} drivers={s.drivers} insights={s.insights}
+            <Track3D key={quality} quality={quality} scene={scene} track={s.track} locations={s.locations} drivers={s.drivers} insights={s.insights}
               selected={selected} follow={follow} onPick={choose} weather={s.weather} battles={duels} camMode={cam} onShot={setShot}
               ghost={selected != null ? s.ghosts[selected] ?? null : null} />
           </Suspense>

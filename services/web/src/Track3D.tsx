@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { Driver, Insight, Loc, Scene } from "./live";
-import { at, CAR_SCALE, ground, nearestIndex, TYRE_COLOR, makeBuildings, makeBoards, makeCar, makeGantry, makeKerbs, makeRain, makeStands, makeTerrain, makeTrack, makeTrees, makeWater, type Ground } from "./scene3d";
+import { at, CAR_SCALE, ground, nearestIndex, TYRE_COLOR, loadBuildings, makeBoards, makeCar, makeGantry, makeKerbs, makeRain, makeStands, makeTerrain, makeTrack, makeTrees, makeWater, type Ground } from "./scene3d";
 import type { Battle } from "./strategy";
 import { sunPosition } from "./sun";
 
@@ -11,6 +11,7 @@ type Props = {
   insights: Record<number, Insight>; selected: number | null; follow: boolean; onPick?: (n: number) => void;
   weather: { date?: string; rainfall: number } | null; battles: Battle[]; ghost?: { x: number; y: number } | null;
   camMode: CamMode; onShot?: (label: string) => void;
+  quality: Quality;
 };
 /** Camera mode chosen by the user: "auto" runs the camera director. */
 export type CamMode = "auto" | "chase" | "onboard" | "heli";
@@ -34,6 +35,9 @@ const NIGHT = new THREE.Color("#0b1020"), DUSK = new THREE.Color("#d79a6a"), DAY
  * @param props.ghost best-lap ghost of the selected driver, if any
  * @param props.onPick called with the driver number when a car is clicked
  */
+/** Graphics preset: "low" turns off shadows, renders at 1x and uses the 2048 px satellite and fewer trees. */
+export type Quality = "high" | "low";
+
 export default function Track3D(props: Props) {
   const box = useRef<HTMLDivElement>(null);
   const data = useRef(props);
@@ -43,8 +47,9 @@ export default function Track3D(props: Props) {
   useEffect(() => {
     const el = box.current!;
     const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-    renderer.shadowMap.enabled = true;
+    const high = props.quality === "high"; // read once: changing quality remounts the component
+    renderer.setPixelRatio(high ? Math.min(devicePixelRatio, 2) : 1);
+    renderer.shadowMap.enabled = high;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     el.appendChild(renderer.domElement);
     const scene = new THREE.Scene();
@@ -63,7 +68,11 @@ export default function Track3D(props: Props) {
     scene.add(hemi, sun, sun.target);
     const rain = makeRain();
     scene.add(rain);
-    const battleLines = new THREE.Group();
+    // one preallocated LineSegments for all DRS battles (up to 19 pairs): updated in place, no per-frame allocation
+    const battlePos = new Float32Array(19 * 2 * 3);
+    const battleGeo = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(battlePos, 3));
+    const battleLines = new THREE.LineSegments(battleGeo, new THREE.LineBasicMaterial({ color: "#ffd400" }));
+    battleLines.frustumCulled = false;
     scene.add(battleLines);
     let ghostCar: THREE.Group | null = null;
     world.current = { scene, camera, controls, g: ground(null), built: "" };
@@ -138,7 +147,7 @@ export default function Track3D(props: Props) {
         car.obj.rotation.y += Math.atan2(Math.sin(car.heading - car.obj.rotation.y), Math.cos(car.heading - car.obj.rotation.y)) * a;
         const tcam = p.follow && shot === "onboard" && l.driver_number === (p.selected ?? leaderNow); // T-cam above the airbox: hide label, no scaling
         car.obj.scale.setScalar(tcam ? 1 : l.driver_number === p.selected ? 1.5 : 1);
-        car.obj.getObjectByName("label")!.visible = !tcam;
+        if (car.obj.userData.label) car.obj.userData.label.visible = !tcam;
         const comp = p.insights[l.driver_number]?.compound; // tyre sidewall shows the current compound
         if (comp && comp !== car.compound) { car.obj.userData.tyreMat.color.set(TYRE_COLOR[comp] ?? "#888"); car.compound = comp; }
       }
@@ -158,11 +167,15 @@ export default function Track3D(props: Props) {
       } else if (ghostCar) { scene.remove(ghostCar); ghostCar = null; }
 
       // lines between cars in DRS battles
-      battleLines.clear();
-      for (const b of p.battles) {
+      let segs = 0;
+      for (const b of p.battles.slice(0, 19)) {
         const A = cars.get(b.attacker)?.obj.position, B = cars.get(b.defender)?.obj.position;
-        if (A && B) battleLines.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([A.clone().setY(A.y + 3), B.clone().setY(B.y + 3)]), new THREE.LineBasicMaterial({ color: "#ffd400" })));
+        if (!A || !B) continue;
+        battlePos.set([A.x, A.y + 3, A.z, B.x, B.y + 3, B.z], segs * 6);
+        segs++;
       }
+      battleGeo.setDrawRange(0, segs * 2);
+      battleGeo.attributes.position.needsUpdate = true;
 
       const leader = Object.values(p.insights).find((i) => i.pos === 1)?.driver_number;
       const focus = cars.get(p.selected ?? leader ?? -1);
@@ -252,7 +265,11 @@ export default function Track3D(props: Props) {
     let outline: number[][];
     if (sc) {
       outline = sc.circuit.outline;
-      if (sc.geo) env.add(makeTerrain(sc, g), makeBuildings(sc, g), makeTrees(sc, g), makeWater(sc, g));
+      if (sc.geo) {
+        const low = props.quality === "low";
+        env.add(makeTerrain(sc, g, low ? sc.geo.satelliteLow : sc.geo.satellite), loadBuildings(sc.geo.buildingsUrl),
+          makeTrees(sc, g, low ? 2500 : Infinity), makeWater(sc, g));
+      }
       env.add(makeTrack(outline, g), makeKerbs(sc, g), makeGantry(sc, g), makeStands(sc, g), makeBoards(sc, g));
     } else {
       outline = props.track.filter((_, i) => i % 3 === 0);

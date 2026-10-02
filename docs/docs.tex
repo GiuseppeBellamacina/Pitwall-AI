@@ -328,7 +328,15 @@ Vince il candidato con l'errore mediano minore. Risultati: \textbf{Monza 2,1\,m}
   \item \textbf{Giri di gara}: $\lceil 305\,000/L - 0{,}1\rceil$, con $L$ lunghezza del tracciato in metri. La tolleranza compensa il tracciato MultiViewer, circa l'1\% pi\`u corto del reale (Monza 53 giri, Imola 63).
   \item \textbf{Direzioni geografiche}: i versori est e nord espressi nel sistema F1, usati per orientare il sole.
 \end{itemize}
-La scena viene servita come \code{scene.json} (circa 700\,KB, 190\,KB compressa) e \code{satellite.jpg}, sempre attraverso il gateway.
+\subsection{Geometria pre-calcolata per il client}
+Il lavoro geometrico pesante non viene fatto nel browser.
+\begin{itemize}
+  \item Gli edifici vengono estrusi e triangolati sul server con \code{trimesh} e uniti in un'unica mesh glTF binaria (\code{buildings.glb}, circa 1,3\,MB, 0,45\,MB compressa), gi\`a nelle coordinate della scena. Il file non contiene normali: il client usa lo \emph{flat shading}, che le ricava nello shader.
+  \item Le posizioni degli alberi vengono campionate sul server (in modo deterministico) e inviate come elenco: il client riempie soltanto le matrici di una \emph{InstancedMesh}.
+  \item Viene prodotta una copia del satellite a 2048 pixel per i client poco potenti.
+  \item Il fattore di esagerazione del rilievo (\code{elev}) viene inviato dal server, cos\`i geometria lato server e terreno lato client coincidono sempre.
+\end{itemize}
+Il browser riceve \code{scene.json} (circa 140\,KB compressa), \code{buildings.glb} e il satellite, sempre attraverso il gateway; gli asset hanno un numero di versione nell'URL e vengono scaricati una sola volta.
 
 %=====================================================================
 \section{Gateway e interfaccia}
@@ -340,7 +348,9 @@ Il gateway \`e l'unico ingresso del browser:
   \item mantiene una vista in memoria (piloti, insights, telecronaca, direzione gara, meteo, traccia di fallback) e la invia come \emph{snapshot} a ogni nuovo client WebSocket;
   \item per posizioni, telemetria e ghost applica la \emph{conflation}: ogni 200\,ms invia solo l'ultimo valore per pilota, invece di circa 370 messaggi al secondo;
   \item espone \code{/api/ask} (request-reply su Kafka), \code{/api/history} (query su Elasticsearch per i tempi sul giro), \code{/api/scene} e \code{/api/satellite.jpg} (proxy verso \code{geo}), \code{/api/audio/<file>} (proxy verso \code{tts});
-  \item serve la UI React compilata, prodotta da un Dockerfile multi-stage.
+  \item serve la UI React compilata, prodotta da un Dockerfile multi-stage;
+  \item comprime i messaggi WebSocket (\emph{permessage-deflate}) e, con gzip, scena e GLB; gli asset versionati sono serviti come immutabili;
+  \item pu\`o chiedere una password (\code{BASIC\_AUTH}) su ogni richiesta, WebSocket compreso, con confronto a tempo costante; l'healthcheck resta libero.
 \end{itemize}
 
 \subsection{Ghost lap e delta}
@@ -372,7 +382,8 @@ Le coordinate F1 $(x, y)$ diventano coordinate three.js $(x\,s,\ h,\ -y\,s)$, co
   \item Il terreno \`e una mesh con la foto satellitare; l'ordine dei vertici dei triangoli \`e antiorario visto dall'alto, cos\`i le normali puntano in su.
   \item Gli edifici OSM sono estrusi e uniti in un'unica geometria; gli alberi sono una \emph{InstancedMesh} (al massimo 7000) distribuita nei poligoni di bosco.
   \item Elementi generati da codice: nastro d'asfalto largo 12\,m, cordoli bianco-rossi entro 40\,m da ogni curva, gantry di partenza con semafori, tribune a gradoni parallele al rettilineo principale, edificio dei box, cartelli delle curve con numero e nome. Tribune e box vengono scartati se la loro pianta finisce troppo vicino al tracciato.
-  \item Le auto sono monoposto generate da codice (muso, pance, airbox con pinna, halo, ali con paratie, numero di gara), nei colori del team; il fianco delle gomme prende il colore della mescola montata, aggiornato dagli insights.
+  \item Le auto sono monoposto generate da codice (muso, pance, airbox con pinna, halo, ali con paratie, numero di gara), nei colori del team; il fianco delle gomme prende il colore della mescola montata, aggiornato dagli insights. Tutte le parti sono unite in una geometria per materiale, condivisa tra le venti auto: sei \emph{draw call} per auto invece di circa trentacinque.
+  \item La qualit\`a grafica ha due livelli: \emph{Alta} e \emph{Leggera}. Il secondo, scelto in automatico sui client con al massimo 4 core o 4\,GB di memoria, disattiva le ombre, disegna a risoluzione 1x e usa il satellite a 2048 pixel e meno alberi.
   \item Il sole \`e nella posizione astronomica reale per luogo e ora degli eventi (algoritmo NOAA semplificato); il colore del cielo segue l'elevazione e, se il meteo segnala pioggia, compare un sistema di particelle.
 \end{itemize}
 
@@ -437,17 +448,23 @@ Per rendere la modalit\`a GPU il default di una macchina basta aggiungere al suo
 \code{COMMENTARY\_EVERY} & Secondi minimi tra due frasi di telecronaca.\\
 \code{COMMENTARY\_LLM} & \code{true} per far riformulare la telecronaca all'LLM.\\
 \code{TTS\_EXAGGERATION} & Intensit\`a della voce Chatterbox (0,3--0,9).\\
+\code{UI\_BIND}, \code{UI\_PORT} & Indirizzo e porta della UI (default \code{0.0.0.0} e 3000): l'unica porta che serve ai client.\\
+\code{ADMIN\_BIND} & Indirizzo di Kafka UI, Kibana ed Elasticsearch (default \code{127.0.0.1}: solo dal server).\\
+\code{BASIC\_AUTH} & \code{utente:password} per proteggere la UI quando \`e raggiungibile da internet.\\
 \bottomrule
 \end{tabularx}
 
 \subsection{Cambio di circuito}
 \`E automatico: con \code{replay.ps1 -Session <chiave>} il replayer scarica la gara e \code{geo} costruisce la scena del nuovo circuito, circa 6 minuti la prima volta. Nel frattempo la UI mostra la mappa semplificata.
 
-\subsection{Accesso remoto}
-Il browser parla solo con il gateway, quindi per usare il sistema da un altro dispositivo basta raggiungere la porta 3000:
+\subsection{Server remoto e client leggero}
+Il backend pu\`o girare su un server (Linux con Docker, oppure Windows con Docker Desktop) e la UI essere aperta da qualunque altro PC.
+Tutto il lavoro pesante resta sul server: replay, Spark, LLM, sintesi vocale (il browser riproduce soltanto i file audio ricevuti), ghost lap, strategia e geometria 3D. Al client serve solo un browser.
 \begin{itemize}
-  \item \textbf{Tailscale}: rete privata gratuita tra i propri dispositivi, senza esporre nulla su internet (\code{http://<pc-casa>:3000});
-  \item \textbf{Cloudflare quick tunnel}: \code{cloudflared tunnel --url http://localhost:3000} fornisce un URL pubblico temporaneo, utile per mostrare la demo.
+  \item \textbf{Script}: su Linux \code{start.sh}, \code{replay.sh} e \code{stop.sh} replicano gli script PowerShell (\code{--gpu}, \code{--lite}, \code{--speed}, \code{--start-at}, \code{--session}, \code{--list}).
+  \item \textbf{Porte}: ai client serve solo la porta della UI. Kafka UI, Kibana ed Elasticsearch ascoltano solo su \code{127.0.0.1} del server e si raggiungono con un tunnel SSH, oppure impostando \code{ADMIN\_BIND=0.0.0.0} su una rete fidata.
+  \item \textbf{Accesso}: in LAN con \code{http://<server>:3000}; da qualunque rete con \textbf{Tailscale}, una rete privata gratuita tra i propri dispositivi che non espone nulla su internet; per mostrare la demo con \textbf{Cloudflare quick tunnel} (\code{cloudflared tunnel --url http://localhost:3000}), che fornisce un URL pubblico temporaneo. In quel caso conviene impostare \code{BASIC\_AUTH}.
+  \item \textbf{Carico sul client}: misurato con un profilo CPU del browser. In 2D il client lavora circa 0,2\,s; con la scena 3D il costo per frame si \`e ridotto di circa tre volte unendo le parti delle auto, e la costruzione della geometria \`e passata al server. Resta un costo di avvio (compilazione degli shader e caricamento delle texture) intrinseco al rendering con la GPU del client, ridotto dalla qualit\`a \emph{Leggera}.
 \end{itemize}
 
 \subsection{Risorse}
@@ -489,6 +506,53 @@ La configurazione completa senza GPU usa circa 6\,GB di RAM (Elasticsearch, Logs
 \end{itemize}
 
 \appendix
+%=====================================================================
+\section{Guida: il PC di casa come server}
+%=====================================================================
+
+\subsection{Preparazione di Windows e Docker}
+\begin{enumerate}
+  \item Driver NVIDIA aggiornato (include il supporto CUDA per WSL2), poi in PowerShell da amministratore: \code{wsl --install} oppure \code{wsl --update}.
+  \item Docker Desktop con backend WSL2. Con 32\,GB di RAM conviene assegnare pi\`u memoria a WSL: nel file \code{.wslconfig} della cartella utente si scrivono le righe \code{[wsl2]} e \code{memory=16GB}, poi si esegue \code{wsl --shutdown}.
+  \item Verifica della GPU nei container: \code{docker run --rm --gpus all ubuntu nvidia-smi}.
+  \item Copia del progetto (git clone o cartella) e della cartella \code{data/} dal portatile, per riusare le gare in cache.
+  \item Nel \code{.env}: \code{MODEL=qwen3:8b}; facoltativamente la riga seguente, per avviare sempre in modalit\`a GPU:
+\begin{lstlisting}
+COMPOSE_FILE=docker-compose.yml;docker-compose.gpu.yml
+\end{lstlisting}
+  \item Primo avvio: \code{.\textbackslash start.ps1 -GPU}. Vengono scaricati immagini, modello LLM e pesi di Chatterbox (alcune decine di GB, una volta sola).
+\end{enumerate}
+
+\subsection{Sempre raggiungibile}
+\begin{itemize}
+  \item Niente sospensione con l'alimentazione collegata, e orario di attivit\`a di Windows Update impostato sulle ore in cui serve:
+\begin{lstlisting}
+powercfg /change standby-timeout-ac 0
+powercfg /change hibernate-timeout-ac 0
+\end{lstlisting}
+  \item Docker Desktop: opzione \emph{Start Docker Desktop when you sign in}.
+  \item Riavvio automatico dello stack dopo un riavvio del PC: un'attivit\`a pianificata all'accesso che esegue \code{replay.ps1 -GPU} (lo stato va comunque azzerato, perch\'e il replay riparte da capo). Docker Desktop richiede una sessione utente, quindi serve l'accesso automatico a Windows (\code{netplwiz}).
+  \item Controllo da remoto: OpenSSH Server di Windows, raggiungibile solo attraverso Tailscale:
+\begin{lstlisting}
+Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+Set-Service sshd -StartupType Automatic; Start-Service sshd
+\end{lstlisting}
+\end{itemize}
+
+\subsection{Accesso da fuori ed esposizione di pi\`u interfacce}
+\begin{itemize}
+  \item \textbf{Tailscale} sul PC di casa e sui dispositivi da cui ci si collega, con lo stesso account; nella console di amministrazione vanno attivati MagicDNS e i certificati HTTPS.
+  \item \textbf{Tailscale Serve}, privato: espone ai soli propri dispositivi pi\`u interfacce in HTTPS, inoltrando verso \code{localhost}. Gli strumenti di amministrazione possono quindi restare legati a \code{127.0.0.1}.
+\begin{lstlisting}
+tailscale serve --bg --https=443   localhost:3000   # PitWall
+tailscale serve --bg --https=8443  localhost:5601   # Kibana
+tailscale serve --bg --https=10000 localhost:8080   # Kafka UI
+\end{lstlisting}
+  Gli indirizzi diventano \code{https://<pc>.<tailnet>.ts.net}, \code{:8443} e \code{:10000}.
+  \item \textbf{Tailscale Funnel}, pubblico: \code{tailscale funnel --bg 3000} rende PitWall raggiungibile da chiunque abbia il link (porte ammesse: 443, 8443, 10000). In questo caso va impostato \code{BASIC\_AUTH}. Kibana e Kafka UI non hanno autenticazione propria: meglio non pubblicarli.
+  \item \textbf{Alternative}: Cloudflare quick tunnel, un comando e un URL temporaneo per ogni porta; port forwarding sul router sconsigliato (IP dinamico, spesso CGNAT, servizi esposti senza protezione).
+\end{itemize}
+
 %=====================================================================
 \section{Struttura del repository}
 %=====================================================================

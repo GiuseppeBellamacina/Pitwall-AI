@@ -48,6 +48,20 @@ The end-user UI, live commentary, voice and race-engineer answers are intentiona
 4. Check that `qwen3:8b` honors `think=false`: the engineer should answer in a few seconds. If it thinks too long, go back to `qwen3:4b-instruct`.
 5. Access from the laptop: Tailscale on both PCs, then `http://<home-pc>:3000` (see README).
 
+## Remote server setup (2026-10-02)
+
+Goal: backend on a server/PC, UI from any other PC, with no heavy work on the client (TTS included, which always ran on the server: the browser only plays WAVs).
+- **Measured client load:** with the 3D view, the browser was blocked for ~2 s at load. A CPU profile showed per-frame object overhead (each car had ~35 meshes) plus one-off shader compilation and texture upload; the 2D view costs ~0.2 s.
+- **Moved to the server:** `geo` now produces `buildings.glb` (buildings extruded with `trimesh`) and the sampled tree list. The client only uploads geometry and fills an InstancedMesh. `geo` also sends `elev`, so client and server share one terrain exaggeration.
+- **Lighter rendering:** car parts merged per material, from ~35 to 6 draw calls per car, with geometry shared by all cars. Battle lines reuse one preallocated buffer instead of being rebuilt every frame. Per-frame CPU in the profile dropped about 3x.
+- **Graphics preset:** *Alta / Leggera*, automatic on clients with ≤ 4 cores or ≤ 4 GB of memory. Leggera has no shadows, renders at 1x and uses the 2048 px satellite and 2500 trees.
+- **Network:**
+  - Kafka UI, Kibana and Elasticsearch bind to `127.0.0.1` (`ADMIN_BIND`); only port 3000 (`UI_PORT`) is public.
+  - `BASIC_AUTH` is optional, for public exposure; verified 401/200 on HTTP and on the WebSocket.
+  - WebSocket compression is on; versioned assets are served as immutable.
+- **Linux scripts:** `start.sh`, `replay.sh`, `stop.sh` mirror the PowerShell ones. They are executable in git and were tested from Git Bash.
+- **Remaining startup cost on the client** is shader compilation plus texture upload. In headless tests it is inflated by software rendering (~1.8 s high, ~1.0 s low); on a real GPU it is much lower. Option if ever needed: KTX2/Basis textures and Draco for the GLB.
+
 ## Decisions (and why)
 - **Replay instead of live:** OpenF1 live is paid. Hooking it up only needs another adapter writing to the same topics.
 - **`qwen3:4b-instruct` model** on a 4 GB GPU. `qwen3:4b` became a *thinking* model and generates thousands of tokens; `llama3.2:3b` makes up facts. With more VRAM: `qwen3:8b`.
