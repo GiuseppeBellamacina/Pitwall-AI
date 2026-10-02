@@ -22,7 +22,7 @@ export default function LapChart({ driver, info, insight }: { driver: number; in
   const x = (n: number) => (n / maxLap) * W, y = (t: number) => H - ((t - best) / (max - best)) * (H - 10) - 5;
 
   return (
-    <div className="panel driver">
+    <div className="lap-card">
       <div className="driver-head">
         <span className="bar big" style={{ background: `#${info?.team_colour}` }} />
         <b>{info?.full_name ?? `#${driver}`}</b><span className="dim">{info?.team_name}</span>
@@ -37,7 +37,7 @@ export default function LapChart({ driver, info, insight }: { driver: number; in
         <polyline points={pts.map((l) => `${x(l.lap_number)},${y(l.lap_duration!)}`).join(" ")} />
         {pts.map((l) => <circle key={l.lap_number} cx={x(l.lap_number)} cy={y(l.lap_duration!)} r={2.2}><title>{`Giro ${l.lap_number}: ${fmtLap(l.lap_duration)}`}</title></circle>)}
       </svg>
-      <div className="dim small">Lap time da Elasticsearch · giri lenti (pit, traffico) esclusi</div>
+      <p className="note">Tempi dal database storico. Esclusi i giri lenti (box, traffico).</p>
     </div>
   );
 }

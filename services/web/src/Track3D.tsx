@@ -1,72 +1,117 @@
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import type { Driver, Insight, Loc } from "./live";
-
-const S = 0.1;        // unità OpenF1 (decimetri) -> metri
-const ELEV = 3;       // esagerazione dei dislivelli, altrimenti invisibili
-const CAR_SCALE = 3;  // auto ingrandite per vederle anche con il circuito intero inquadrato
-const TRACK_W = 16;
+import type { Driver, Insight, Loc, Scene } from "./live";
+import { at, CAR_SCALE, ground, nearestIndex, TYRE_COLOR, makeBuildings, makeBoards, makeCar, makeGantry, makeKerbs, makeRain, makeStands, makeTerrain, makeTrack, makeTrees, makeWater, type Ground } from "./scene3d";
+import type { Battle } from "./strategy";
+import { sunPosition } from "./sun";
 
 type Props = {
-  track: number[][]; locations: Record<number, Loc>; drivers: Record<number, Driver>;
-  insights: Record<number, Insight>; selected: number | null; follow: boolean;
+  scene: Scene | null; track: number[][]; locations: Record<number, Loc>; drivers: Record<number, Driver>;
+  insights: Record<number, Insight>; selected: number | null; follow: boolean; onPick?: (n: number) => void;
+  weather: { date?: string; rainfall: number } | null; battles: Battle[]; ghost?: { x: number; y: number } | null;
+  camMode: CamMode; onShot?: (label: string) => void;
 };
-type Car = { obj: THREE.Group; target: THREE.Vector3; heading: number; last?: Loc };
+export type CamMode = "auto" | "chase" | "onboard" | "heli";
+type Shot = "chase" | "trackside" | "onboard" | "heli" | "side";
+const SEQUENCE: Shot[] = ["chase", "trackside", "onboard", "heli", "trackside", "side"];
+export const SHOT_LABEL: Record<Shot, string> = { chase: "Inseguimento", trackside: "Camera a bordo pista", onboard: "Onboard", heli: "Elicottero", side: "Carrellata laterale" };
+type Car = { obj: THREE.Group; target: THREE.Vector3; heading: number; last?: Loc; compound?: string };
 
-/** Vista 3D: pista come nastro estruso dai punti x/y/z di OpenF1, auto interpolate tra un campione e l'altro. */
+const NIGHT = new THREE.Color("#0b1020"), DUSK = new THREE.Color("#d79a6a"), DAY = new THREE.Color("#9cc3e4");
+
+/** Vista 3D: mondo reale dal servizio `geo` (satellite, rilievo, edifici, boschi) + elementi generati + auto live. */
 export default function Track3D(props: Props) {
   const box = useRef<HTMLDivElement>(null);
   const data = useRef(props);
   data.current = props;
-  const world = useRef<{ scene: THREE.Scene; camera: THREE.PerspectiveCamera; controls: OrbitControls; trackObj?: THREE.Object3D; z0: number; built: number }>(undefined);
+  const world = useRef<{ scene: THREE.Scene; camera: THREE.PerspectiveCamera; controls: OrbitControls; env?: THREE.Group; g: Ground; built: string }>(undefined);
 
-  // scena, camera, loop di animazione: creati una volta sola
   useEffect(() => {
     const el = box.current!;
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     el.appendChild(renderer.domElement);
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color("#0b0d10");
-    scene.fog = new THREE.Fog("#0b0d10", 1500, 4500);
-    const camera = new THREE.PerspectiveCamera(50, 1, 1, 20000);
+    scene.background = DAY.clone();
+    scene.fog = new THREE.Fog(DAY.clone(), 2500, 9000);
+    const camera = new THREE.PerspectiveCamera(50, 1, 1, 30000);
     camera.position.set(0, 1500, 1500);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.maxPolarAngle = Math.PI * 0.48;
-    scene.add(new THREE.HemisphereLight("#cfd8e3", "#202428", 1.6));
-    const sun = new THREE.DirectionalLight("#ffffff", 1.4);
-    sun.position.set(500, 1000, 300);
-    scene.add(sun);
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000), new THREE.MeshStandardMaterial({ color: "#0f1215" }));
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -2;
-    scene.add(ground);
-    world.current = { scene, camera, controls, z0: 0, built: 0 };
+    controls.maxPolarAngle = Math.PI * 0.47;
+    const hemi = new THREE.HemisphereLight("#dfe8f2", "#4a5a3a", 1.2);
+    const sun = new THREE.DirectionalLight("#fff4e0", 2);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    Object.assign(sun.shadow.camera, { left: -350, right: 350, top: 350, bottom: -350, near: 1, far: 3000 });
+    scene.add(hemi, sun, sun.target);
+    const rain = makeRain();
+    scene.add(rain);
+    const battleLines = new THREE.Group();
+    scene.add(battleLines);
+    let ghostCar: THREE.Group | null = null;
+    world.current = { scene, camera, controls, g: ground(null), built: "" };
 
     const cars = new Map<number, Car>();
-    let prev = performance.now();
-    const behind = new THREE.Vector3();
-    let raf = 0;
+    const ray = new THREE.Raycaster();
+    let down = { x: 0, y: 0 };
+    const onDown = (e: PointerEvent) => { down = { x: e.clientX, y: e.clientY }; };
+    const onUp = (e: PointerEvent) => { // click (non trascinamento) su un'auto: la seleziona
+      if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) return;
+      const r = renderer.domElement.getBoundingClientRect();
+      ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
+      let o: THREE.Object3D | null = ray.intersectObjects([...cars.values()].map((c) => c.obj), true)[0]?.object ?? null;
+      while (o && o.userData.driver == null) o = o.parent;
+      if (o) data.current.onPick?.(o.userData.driver);
+    };
+    renderer.domElement.addEventListener("pointerdown", onDown);
+    renderer.domElement.addEventListener("pointerup", onUp);
+
+    const sunDir = new THREE.Vector3(), camPos = new THREE.Vector3(), look = new THREE.Vector3(), lookNow = new THREE.Vector3();
+    const fwd = new THREE.Vector3(), side = new THREE.Vector3(), fixed = new THREE.Vector3();
+    // regia: inquadratura corrente, fino a quando dura, e se il prossimo frame è uno stacco netto
+    let shot: Shot = "chase", shotUntil = 0, step = 0, cut = true, told = "";
+
+    /** Camera fissa a bordo pista sulla prossima curva davanti all'auto (null senza scena). */
+    const tracksideFor = (car: THREE.Vector3) => {
+      const sc = data.current.scene, g = world.current!.g;
+      if (!sc) return null;
+      const o = sc.circuit.outline, n = o.length;
+      const here = nearestIndex(o, car.x / g.S, -car.z / g.S);
+      let best: { k: number; ahead: number } | null = null;
+      for (const c of sc.circuit.corners) {
+        const k = nearestIndex(o, c.x, c.y), ahead = (k - here + n) % n;
+        if (ahead > 15 && (!best || ahead < best.ahead)) best = { k, ahead };
+      }
+      if (!best) return null;
+      const a = o[best.k], b = o[(best.k + 3) % n];
+      const p = at(g, a[0], a[1]), dir = at(g, b[0], b[1]).sub(p).setY(0).normalize();
+      return p.add(dir.cross(new THREE.Vector3(0, 1, 0)).multiplyScalar(48)).setY(p.y + 11);
+    };
+    let prev = performance.now(), raf = 0, sunAt = 0;
 
     const loop = () => {
       raf = requestAnimationFrame(loop);
       const now = performance.now();
       const dt = Math.min((now - prev) / 1000, 0.1);
       prev = now;
-      const { locations, drivers, insights, selected, follow } = data.current;
-      const z0 = world.current!.z0;
-      for (const l of Object.values(locations)) {
+      const p = data.current, g = world.current!.g;
+
+      const leaderNow = Object.values(p.insights).find((i) => i.pos === 1)?.driver_number;
+      for (const l of Object.values(p.locations)) {
         let car = cars.get(l.driver_number);
         if (!car) {
-          car = { obj: makeCar(drivers[l.driver_number]), target: new THREE.Vector3(), heading: 0 };
+          car = { obj: makeCar(p.drivers[l.driver_number]), target: new THREE.Vector3(), heading: 0 };
+          car.obj.userData.driver = l.driver_number;
           cars.set(l.driver_number, car);
           scene.add(car.obj);
-          car.obj.position.copy(to3(l, z0));
+          car.obj.position.copy(at(g, l.x, l.y));
         }
-        if (car.last !== l) { // nuovo campione: aggiorna obiettivo e direzione di marcia
-          const t = to3(l, z0);
+        if (car.last !== l) { // nuovo campione: obiettivo e direzione di marcia
+          const t = at(g, l.x, l.y);
           const d = t.clone().sub(car.target);
           if (d.lengthSq() > 1) car.heading = Math.atan2(d.x, d.z);
           car.target.copy(t);
@@ -74,19 +119,96 @@ export default function Track3D(props: Props) {
         }
         const a = 1 - Math.exp(-dt * 6);
         car.obj.position.lerp(car.target, a);
-        car.obj.rotation.y += angleDiff(car.heading, car.obj.rotation.y) * a;
-        car.obj.scale.setScalar(l.driver_number === selected ? 1.6 : 1);
+        car.obj.rotation.y += Math.atan2(Math.sin(car.heading - car.obj.rotation.y), Math.cos(car.heading - car.obj.rotation.y)) * a;
+        const tcam = p.follow && shot === "onboard" && l.driver_number === (p.selected ?? leaderNow); // T-cam sopra l'airbox
+        car.obj.scale.setScalar(tcam ? 1 : l.driver_number === p.selected ? 1.5 : 1);
+        car.obj.getObjectByName("label")!.visible = !tcam;
+        const comp = p.insights[l.driver_number]?.compound; // fianco gomme = mescola montata ora
+        if (comp && comp !== car.compound) { car.obj.userData.tyreMat.color.set(TYRE_COLOR[comp] ?? "#888"); car.compound = comp; }
       }
-      const leader = Object.values(insights).find((i) => i.pos === 1)?.driver_number;
-      const focus = cars.get(selected ?? leader ?? -1);
-      controls.enabled = !(follow && focus);
-      if (follow && focus) { // camera "chase": dietro e sopra l'auto
-        const h = focus.obj.rotation.y;
-        behind.set(-Math.sin(h) * 70, 30, -Math.cos(h) * 70).add(focus.obj.position);
-        camera.position.lerp(behind, 1 - Math.exp(-dt * 3));
-        controls.target.lerp(focus.obj.position, 1 - Math.exp(-dt * 6));
-        camera.lookAt(controls.target);
+
+      // ghost del miglior giro del pilota seguito
+      if (p.ghost && p.selected != null) {
+        if (!ghostCar || ghostCar.userData.driver !== p.selected) {
+          if (ghostCar) scene.remove(ghostCar);
+          ghostCar = makeCar(p.drivers[p.selected], true);
+          ghostCar.userData.driver = p.selected;
+          scene.add(ghostCar);
+        }
+        const t = at(g, p.ghost.x, p.ghost.y, 0.3);
+        const d = t.clone().sub(ghostCar.position);
+        if (d.lengthSq() > 1) ghostCar.rotation.y = Math.atan2(d.x, d.z);
+        ghostCar.position.lerp(t, 1 - Math.exp(-dt * 6));
+      } else if (ghostCar) { scene.remove(ghostCar); ghostCar = null; }
+
+      // linee tra le auto in battaglia (zona DRS)
+      battleLines.clear();
+      for (const b of p.battles) {
+        const A = cars.get(b.attacker)?.obj.position, B = cars.get(b.defender)?.obj.position;
+        if (A && B) battleLines.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([A.clone().setY(A.y + 3), B.clone().setY(B.y + 3)]), new THREE.LineBasicMaterial({ color: "#ffd400" })));
+      }
+
+      const leader = Object.values(p.insights).find((i) => i.pos === 1)?.driver_number;
+      const focus = cars.get(p.selected ?? leader ?? -1);
+      controls.enabled = !(p.follow && focus);
+      if (!(p.follow && focus) && told) { told = ""; cut = true; shotUntil = 0; p.onShot?.(""); }
+      if (p.follow && focus) {
+        const car = focus.obj.position, h = focus.obj.rotation.y;
+        fwd.set(Math.sin(h), 0, Math.cos(h));
+        side.set(Math.cos(h), 0, -Math.sin(h));
+        // scelta dell'inquadratura: fissa se l'utente ne sceglie una, altrimenti regia a rotazione
+        if (p.camMode !== "auto") { if (shot !== p.camMode) { shot = p.camMode; cut = true; } }
+        else if (now > shotUntil || (shot === "trackside" && fixed.distanceTo(car) > 280)) {
+          shot = SEQUENCE[step++ % SEQUENCE.length];
+          const spot = shot === "trackside" ? tracksideFor(car) : null;
+          if (shot === "trackside") { if (spot) fixed.copy(spot); else shot = "heli"; }
+          shotUntil = now + (shot === "trackside" ? 15000 : shot === "onboard" ? 7000 : 9000);
+          cut = true;
+        }
+        if (told !== shot) { told = shot; p.onShot?.(SHOT_LABEL[shot]); }
+        const C = CAR_SCALE;
+        switch (shot) {
+          case "chase": camPos.copy(car).addScaledVector(fwd, -32 * C).setY(car.y + 12 * C); look.copy(car).addScaledVector(fwd, 12 * C); break;
+          case "onboard": camPos.copy(car).addScaledVector(fwd, 0.15 * C).setY(car.y + 1.45 * C); look.copy(car).addScaledVector(fwd, 30 * C).setY(car.y - 0.2 * C); break;
+          case "trackside": camPos.copy(fixed); look.copy(car); break;
+          case "heli": { const a = now * 0.00012; camPos.set(car.x + Math.cos(a) * 150, car.y + 120, car.z + Math.sin(a) * 150); look.copy(car); break; }
+          case "side": camPos.copy(car).addScaledVector(side, 20 * C).addScaledVector(fwd, -4 * C).setY(car.y + 8 * C); look.copy(car).addScaledVector(fwd, 6 * C); break;
+        }
+        const clear = shot === "onboard" ? 0.5 : 5; // mai sotto il terreno
+        camPos.y = Math.max(camPos.y, g.height(camPos.x / g.S, -camPos.z / g.S) + clear);
+        const rate = shot === "onboard" ? 25 : shot === "trackside" ? 50 : 3.5;
+        // onboard: camera solidale all'auto (con l'inseguimento morbido, a 5x resterebbe metri indietro)
+        if (cut || shot === "onboard") { camera.position.copy(camPos); lookNow.copy(look); cut = false; }
+        else { camera.position.lerp(camPos, 1 - Math.exp(-dt * rate)); lookNow.lerp(look, 1 - Math.exp(-dt * 8)); }
+        camera.lookAt(lookNow);
+        controls.target.copy(lookNow);
       } else controls.update();
+
+      // sole reale (ora degli eventi + luogo) e pioggia: aggiornati una volta al secondo
+      if (now - sunAt > 1000) {
+        sunAt = now;
+        const geo = p.scene?.geo;
+        let el = 0.8, az = 3.6;
+        if (geo && p.weather?.date) ({ elevation: el, azimuth: az } = sunPosition(new Date(p.weather.date), geo.lat, geo.lon));
+        const e = geo?.east ?? [1, 0], n = geo?.north ?? [0, 1];
+        const dx = Math.sin(az) * e[0] + Math.cos(az) * n[0], dy = Math.sin(az) * e[1] + Math.cos(az) * n[1];
+        sunDir.set(Math.cos(el) * dx, Math.sin(el), -Math.cos(el) * dy).normalize();
+        const day = THREE.MathUtils.clamp(el / 0.35, 0, 1);
+        const sky = (scene.background as THREE.Color).copy(NIGHT).lerp(DUSK, THREE.MathUtils.clamp(el / 0.1 + 1, 0, 1)).lerp(DAY, day);
+        if (p.weather?.rainfall) sky.lerp(new THREE.Color("#6b7480"), 0.6);
+        (scene.fog as THREE.Fog).color.copy(sky);
+        sun.intensity = el > 0 ? 0.6 + 1.8 * day * (p.weather?.rainfall ? 0.4 : 1) : 0;
+        hemi.intensity = 0.25 + 0.95 * day;
+        rain.visible = !!p.weather?.rainfall;
+      }
+      sun.target.position.copy(controls.target);
+      sun.position.copy(controls.target).addScaledVector(sunDir, 1200);
+      if (rain.visible) {
+        rain.position.set(controls.target.x, controls.target.y, controls.target.z);
+        const pos = rain.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) { let y = pos.getY(i) - 90 * dt; if (y < 0) y += 200; pos.setY(i, y); }
+        pos.needsUpdate = true;
+      }
       renderer.render(scene, camera);
     };
     loop();
@@ -101,90 +223,42 @@ export default function Track3D(props: Props) {
     return () => { cancelAnimationFrame(raf); ro.disconnect(); controls.dispose(); renderer.dispose(); el.removeChild(renderer.domElement); };
   }, []);
 
-  // pista: ricostruita quando la traccia cresce (il gateway la accumula fino a 1500 punti)
+  // ambiente: ricostruito quando arriva la scena di `geo` (o, senza scena, quando la traccia live è completa)
+  const fallbackReady = props.track.length >= 1500 ? 1500 : props.track.length >= 300 ? 300 : 0;
+  const key = props.scene ? `scene-${props.scene.circuit.key}` : `track-${fallbackReady}`;
   useEffect(() => {
     const w = world.current!;
-    const pts = props.track;
-    const grown = pts.length - w.built >= 200 || (pts.length >= 1500 && w.built < pts.length);
-    if (pts.length < 50 || (w.built && !grown)) return;
-    const first = !w.built;
-    w.built = pts.length;
-    w.z0 = Math.min(...pts.map((p) => p[2] ?? 0));
-    if (w.trackObj) w.scene.remove(w.trackObj);
-    w.trackObj = makeTrack(pts.map((p) => to3({ x: p[0], y: p[1], z: p[2] }, w.z0)));
-    w.scene.add(w.trackObj);
-    if (first) { // inquadra il circuito intero
-      const b = new THREE.Box3().setFromObject(w.trackObj);
-      const c = b.getCenter(new THREE.Vector3()), r = b.getSize(new THREE.Vector3()).length() / 2;
-      w.controls.target.copy(c);
-      w.camera.position.set(c.x, c.y + r * 0.9, c.z + r * 0.9);
+    if (w.built === key || (!props.scene && !fallbackReady)) return;
+    w.built = key;
+    if (w.env) w.scene.remove(w.env);
+    const sc = props.scene;
+    const g = (w.g = ground(sc));
+    const env = new THREE.Group();
+    let outline: number[][];
+    if (sc) {
+      outline = sc.circuit.outline;
+      if (sc.geo) env.add(makeTerrain(sc, g), makeBuildings(sc, g), makeTrees(sc, g), makeWater(sc, g));
+      env.add(makeTrack(outline, g), makeKerbs(sc, g), makeGantry(sc, g), makeStands(sc, g), makeBoards(sc, g));
+    } else {
+      outline = props.track.filter((_, i) => i % 3 === 0);
+      env.add(makeTrack(outline, g));
     }
-  }, [props.track.length]);
+    if (!sc?.geo) { // senza satellite: un prato neutro sotto la pista
+      const lawn = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000), new THREE.MeshStandardMaterial({ color: "#3d4a36" }));
+      lawn.rotation.x = -Math.PI / 2;
+      lawn.position.y = -0.5;
+      lawn.receiveShadow = true;
+      env.add(lawn);
+    }
+    w.env = env;
+    w.scene.add(env);
+    // inquadra il circuito
+    const pts = outline.map(([x, y]) => at(g, x, y));
+    const b = new THREE.Box3().setFromPoints(pts);
+    const c = b.getCenter(new THREE.Vector3()), r = b.getSize(new THREE.Vector3()).length() / 2;
+    w.controls.target.copy(c);
+    w.camera.position.set(c.x - r * 0.15, c.y + r * 0.75, c.z + r * 0.95);
+  }, [key]);
 
   return <div ref={box} className="map three" />;
-}
-
-function to3(l: { x: number; y: number; z?: number }, z0: number) {
-  return new THREE.Vector3(l.x * S, ((l.z ?? z0) - z0) * S * ELEV, -l.y * S);
-}
-
-function angleDiff(a: number, b: number) {
-  return Math.atan2(Math.sin(a - b), Math.cos(a - b));
-}
-
-/** Nastro d'asfalto: per ogni punto due vertici sfalsati sul piano orizzontale, perpendicolari alla direzione. */
-function makeTrack(raw: THREE.Vector3[]) {
-  const pts = raw.filter((p, i) => i === 0 || p.distanceTo(raw[i - 1]) > 3);
-  const pos: number[] = [], idx: number[] = [], edgeL: THREE.Vector3[] = [], edgeR: THREE.Vector3[] = [];
-  const up = new THREE.Vector3(0, 1, 0);
-  pts.forEach((p, i) => {
-    const t = pts[Math.min(i + 1, pts.length - 1)].clone().sub(pts[Math.max(i - 1, 0)]).normalize();
-    const side = t.cross(up).normalize().multiplyScalar(TRACK_W / 2);
-    const l = p.clone().add(side), r = p.clone().sub(side);
-    pos.push(l.x, l.y, l.z, r.x, r.y, r.z);
-    edgeL.push(l.setY(l.y + 0.3));
-    edgeR.push(r.setY(r.y + 0.3));
-    if (i) idx.push(2 * i - 2, 2 * i - 1, 2 * i, 2 * i - 1, 2 * i + 1, 2 * i);
-  });
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-  const g = new THREE.Group();
-  g.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: "#2a2f37", roughness: 0.9, side: THREE.DoubleSide })));
-  const edge = new THREE.LineBasicMaterial({ color: "#e10600" });
-  g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(edgeL), edge));
-  g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(edgeR), new THREE.LineBasicMaterial({ color: "#d8dde3" })));
-  return g;
-}
-
-function makeCar(d?: Driver) {
-  const color = new THREE.Color(`#${d?.team_colour ?? "888888"}`);
-  const mat = new THREE.MeshStandardMaterial({ color, metalness: 0.3, roughness: 0.4 });
-  const dark = new THREE.MeshStandardMaterial({ color: "#111" });
-  const car = new THREE.Group();
-  const part = (w: number, h: number, l: number, x: number, y: number, z: number, m = mat) => {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, l), m);
-    mesh.position.set(x, y, z);
-    car.add(mesh);
-  };
-  part(0.9, 0.6, 5, 0, 0.5, 0);        // scocca
-  part(1.9, 0.15, 0.6, 0, 0.35, 2.6);  // ala anteriore
-  part(1.2, 0.5, 0.25, 0, 1.1, -2.4);  // ala posteriore
-  for (const [x, z] of [[-0.85, 1.7], [0.85, 1.7], [-0.85, -1.7], [0.85, -1.7]]) part(0.5, 0.7, 0.7, x, 0.35, z, dark);
-  car.scale.setScalar(CAR_SCALE);
-
-  const c = document.createElement("canvas");
-  c.width = 128; c.height = 48;
-  const ctx = c.getContext("2d")!;
-  ctx.fillStyle = "#000a"; ctx.fillRect(0, 0, 128, 48);
-  ctx.fillStyle = `#${d?.team_colour ?? "888888"}`; ctx.fillRect(0, 0, 8, 48);
-  ctx.fillStyle = "#fff"; ctx.font = "bold 30px monospace"; ctx.fillText(d?.name_acronym ?? "?", 18, 35);
-  const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
-  label.scale.set(8, 3, 1);
-  label.position.y = 4;
-  car.add(label);
-  const wrapper = new THREE.Group(); // la scala "selezionato" agisce sul wrapper, senza toccare CAR_SCALE
-  wrapper.add(car);
-  return wrapper;
 }

@@ -27,19 +27,19 @@ export default function Chat() {
   }
 
   return (
-    <div className="panel chat">
-      <h2>Radio · race engineer</h2>
+    <article className="card chat">
+      <h2>Radio box</h2>
       <div className="msgs">
         {!msgs.length && <div className="suggest">{SUGGEST.map((s) => <button key={s} onClick={() => ask(s)}>{s}</button>)}</div>}
         {msgs.map((m, i) => (
-          <div key={i} className={`msg ${m.who}`}>{m.text}{m.source && m.source !== "llm" && <span className="tag">{m.source}</span>}</div>
+          <div key={i} className={`msg ${m.who}`}>{m.text}{m.source && m.source !== "llm" && <span className="badge">{m.source === "template" ? "auto" : m.source}</span>}</div>
         ))}
-        {busy && <div className="msg ai dim">sto guardando i dati…</div>}
+        {busy && <div className="msg ai wait">Il box sta guardando i dati…</div>}
       </div>
       <form onSubmit={(e) => { e.preventDefault(); ask(q); }}>
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chiedi al box…" aria-label="Domanda al race engineer" />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chiedi al race engineer…" aria-label="Domanda al race engineer" />
         <button disabled={busy}>Invia</button>
       </form>
-    </div>
+    </article>
   );
 }

@@ -1,73 +1,152 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import Chat from "./Chat";
+import Hud from "./Hud";
 import LapChart from "./LapChart";
-import Leaderboard from "./Leaderboard";
+import PitSim from "./PitSim";
+import Tower from "./Tower";
 import TrackMap from "./TrackMap";
-import { useLive } from "./live";
+import { useLive, useScene } from "./live";
+import { battles, neutralization } from "./strategy";
 
 const Track3D = lazy(() => import("./Track3D")); // three.js caricato solo se serve
+const CAMS = [["auto", "Regia"], ["chase", "Inseguimento"], ["onboard", "Onboard"], ["heli", "Elicottero"]] as const;
+type Cam = (typeof CAMS)[number][0];
 
 const saved = (k: string, d: string) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
 const save = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch {} };
 
 export default function App() {
   const s = useLive();
+  const scene = useScene();
   const [selected, setSelected] = useState<number | null>(null);
-  const [view, setView] = useState(saved("view", "3d"));
   const [follow, setFollow] = useState(false);
+  const [view, setView] = useState(saved("view", "3d"));
   const pick = (v: string) => { setView(v); save("view", v); };
+  const [voice, setVoice] = useState(false);
+  const [cam, setCam] = useState<Cam>(saved("cam", "auto") as Cam);
+  const [shot, setShot] = useState("");
+  const player = useRef<HTMLAudioElement | null>(null);
+  const [spoken, setSpoken] = useState<string | null>(null);
+
+  // voce della telecronaca: suona sempre e solo l'ultima frase (una nuova interrompe la precedente),
+  // e il sottopancia mostra quello che si sta ascoltando, così voce e scritta restano allineate
+  useEffect(() => {
+    if (!voice || !s.audio) return;
+    player.current?.pause();
+    const a = (player.current = new Audio(s.audio.url));
+    const text = s.audio.text;
+    a.onplay = () => setSpoken(text);
+    a.onended = a.onerror = () => setSpoken((t) => (t === text ? null : t));
+    a.play().catch(() => setSpoken(null));
+  }, [s.audio, voice]);
+  const toggleVoice = () => {
+    if (voice) { player.current?.pause(); setSpoken(null); }
+    setVoice(!voice);
+  };
+  const caption = voice ? spoken : s.commentary.at(-1)?.text;
+
+  // click su un pilota: lo seleziona e la camera lo segue; secondo click sullo stesso: torna libera
+  const choose = (n: number | null) => {
+    const again = n === null || n === selected;
+    setSelected(again ? null : n);
+    setFollow(!again);
+  };
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setFollow(false);
+    addEventListener("keydown", esc);
+    return () => removeEventListener("keydown", esc);
+  }, []);
+
   const lap = Math.max(0, ...Object.values(s.insights).map((i) => i.lap ?? 0));
+  const raceLaps = scene?.circuit.raceLaps ?? 0;
+  const neutral = neutralization(s.raceControl);
+  const pitLoss = scene ? scene.circuit.pitLoss[neutral ?? "normal"] : 22;
   const rc = s.raceControl.at(-1);
+  const duels = battles(s.insights);
+  const focus = selected ?? Object.values(s.insights).find((i) => i.pos === 1)?.driver_number ?? null;
 
   return (
     <div className="app">
-      <header>
-        <h1>PIT<span>WALL</span> AI</h1>
-        <div className="lap">GIRO <b>{lap}</b></div>
-        {s.weather && (
-          <div className="dim">Aria {s.weather.air_temperature}° · Pista {s.weather.track_temperature}°{s.weather.rainfall ? " · PIOGGIA" : ""}</div>
-        )}
-        <div className="rc" title="Direzione gara">{rc?.message}</div>
-        <div className={`live ${s.connected ? "on" : ""}`}>{s.connected ? "● LIVE" : "○ OFFLINE"}</div>
+      <header className="bar">
+        <h1>PitWall</h1>
+        <p className="race">
+          {scene?.circuit.name ?? "Gran Premio"}
+          <span className="lap">Giro <b>{lap}</b>{raceLaps ? <>/{raceLaps}</> : null}</span>
+        </p>
+        {neutral && <p className="flag sc">{neutral === "sc" ? "Safety car" : "Virtual safety car"}</p>}
+        <p className="rc" title="Ultimo messaggio della direzione gara">{rc?.message}</p>
+        {s.weather && <p className="wx">Aria {s.weather.air_temperature}°, pista {s.weather.track_temperature}°{s.weather.rainfall ? ", pioggia" : ""}</p>}
+        <p className={`conn ${s.connected ? "on" : ""}`}>{s.connected ? "In diretta dal replay" : "Gateway non raggiungibile"}</p>
       </header>
-      <main>
-        <section className="left">
-          <div className="panel mapbox">
-            <div className="toolbar">
-              <div className="seg" role="group" aria-label="Vista">
-                <button className={view === "2d" ? "on" : ""} onClick={() => pick("2d")}>2D</button>
-                <button className={view === "3d" ? "on" : ""} onClick={() => pick("3d")}>3D</button>
-              </div>
-              {view === "3d" && (
-                <button className={`ghost ${follow ? "on" : ""}`} onClick={() => setFollow(!follow)} aria-pressed={follow}>
-                  {follow ? "◉" : "○"} Segui {selected != null ? s.drivers[selected]?.name_acronym : "leader"}
-                </button>
-              )}
-            </div>
-            {view === "3d" ? (
-              <Suspense fallback={<div className="map empty">Carico la vista 3D…</div>}>
-                <Track3D track={s.track} locations={s.locations} drivers={s.drivers} insights={s.insights} selected={selected} follow={follow} />
-              </Suspense>
-            ) : (
-              <TrackMap track={s.track} locations={s.locations} drivers={s.drivers} selected={selected} />
-            )}
+
+      <Tower insights={s.insights} drivers={s.drivers} selected={selected} onSelect={choose} raceLaps={raceLaps || 55} pitLoss={pitLoss} />
+
+      <section className="stage" aria-label="Mappa di gara">
+        <div className="toolbar">
+          <div className="seg" role="group" aria-label="Vista mappa">
+            <button aria-pressed={view === "3d"} onClick={() => pick("3d")}>3D</button>
+            <button aria-pressed={view === "2d"} onClick={() => pick("2d")}>2D</button>
           </div>
-          <div className="panel commentary">
-            <h2>Telecronaca AI</h2>
+          {view === "3d" && (
+            <button className="cam" aria-pressed={follow} onClick={() => setFollow(!follow)}>
+              {follow ? `Segui ${s.drivers[focus ?? -1]?.name_acronym ?? ""}` : "Camera libera"}
+            </button>
+          )}
+          {view === "3d" && follow && (
+            <div className="seg" role="group" aria-label="Inquadratura">
+              {CAMS.map(([k, label]) => (
+                <button key={k} aria-pressed={cam === k} onClick={() => { setCam(k); save("cam", k); }}>{label}</button>
+              ))}
+            </div>
+          )}
+        </div>
+        {view === "3d" ? (
+          <Suspense fallback={<div className="map empty">Carico la vista 3D…</div>}>
+            <Track3D scene={scene} track={s.track} locations={s.locations} drivers={s.drivers} insights={s.insights}
+              selected={selected} follow={follow} onPick={choose} weather={s.weather} battles={duels} camMode={cam} onShot={setShot}
+              ghost={selected != null ? s.ghosts[selected] ?? null : null} />
+          </Suspense>
+        ) : (
+          <TrackMap track={s.track} locations={s.locations} drivers={s.drivers} selected={selected} />
+        )}
+        {follow && view === "3d" && shot && <p className="shot">{shot}</p>}
+        {caption && (
+          <p className={`caption ${voice ? "speaking" : ""}`} key={caption}>
+            <small>{voice ? "In onda" : "Telecronaca"}</small>{caption}
+          </p>
+        )}
+        {follow && focus != null && view === "3d" && (
+          <Hud t={s.telemetry[focus]} d={s.drivers[focus]} ins={s.insights[focus]} ghost={s.ghosts[focus]} />
+        )}
+        {selected != null && <PitSim driver={selected} insights={s.insights} drivers={s.drivers} pitLoss={pitLoss} mode={neutral} />}
+        {scene?.geo && <p className="credits">{scene.geo.attribution}</p>}
+      </section>
+
+
+      <section className="deck">
+        <article className="card commentary">
+          <div className="card-head">
+            <h2>Telecronaca</h2>
+            <button className="voice" aria-pressed={voice} onClick={toggleVoice}>
+              {voice ? "Voce attiva" : "Attiva la voce"}
+            </button>
+          </div>
+          <div className="feed">
             {[...s.commentary].reverse().map((c, i) => (
               <p key={c.date + i} className={i === 0 ? "latest" : ""}>
-                {c.text}{c.source !== "llm" && <span className="tag">template</span>}
+                {c.text}{c.source !== "llm" && <span className="badge" title="Generata senza LLM">auto</span>}
               </p>
             ))}
-            {!s.commentary.length && <p className="dim">La telecronaca parte col primo evento di gara.</p>}
+            {!s.commentary.length && <p className="empty">La telecronaca parte con il primo evento di gara.</p>}
           </div>
-        </section>
-        <section className="right">
-          <div className="panel"><Leaderboard insights={s.insights} drivers={s.drivers} selected={selected} onSelect={setSelected} /></div>
-          {selected != null && <LapChart driver={selected} info={s.drivers[selected]} insight={s.insights[selected]} />}
-          <Chat />
-        </section>
-      </main>
+        </article>
+        <article className="card driver-card">
+          {selected != null
+            ? <LapChart driver={selected} info={s.drivers[selected]} insight={s.insights[selected]} />
+            : <p className="empty">Scegli un pilota in classifica per vedere passo, degrado e giri.</p>}
+        </article>
+        <Chat />
+      </section>
     </div>
   );
 }

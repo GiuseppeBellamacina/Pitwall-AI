@@ -1,13 +1,15 @@
-import { useEffect, useReducer } from "react";
+import { useEffect, useReducer, useState } from "react";
 
 export type Insight = {
   driver_number: number; pos: number; gap: number | null; interval: number | null; lap: number; compound: string;
   tyre_age: number; deg: number | null; pace: number | null; pit_prob: number; undercut: boolean;
   last: number | null; best: number | null; pits: number;
 };
-export type Driver = { driver_number: number; name_acronym: string; full_name: string; team_name: string; team_colour: string };
+export type Driver = { driver_number: number; name_acronym: string; full_name: string; last_name?: string; team_name: string; team_colour: string };
 export type Commentary = { date: string; text: string; source: "llm" | "template" };
 export type Loc = { driver_number: number; x: number; y: number; z?: number };
+export type Telemetry = { driver_number: number; speed: number; rpm: number; n_gear: number; throttle: number; brake: number; drs: number };
+export type Ghost = { driver_number: number; x: number; y: number; delta: number };
 
 export type State = {
   connected: boolean;
@@ -15,31 +17,36 @@ export type State = {
   insights: Record<number, Insight>;
   commentary: Commentary[];
   raceControl: { date: string; message: string }[];
-  weather: { air_temperature: number; track_temperature: number; rainfall: number } | null;
+  weather: { date?: string; air_temperature: number; track_temperature: number; rainfall: number } | null;
   track: number[][]; // [x, y, z]
   locations: Record<number, Loc>;
-  events: any[];
+  telemetry: Record<number, Telemetry>;
+  ghosts: Record<number, Ghost>;
+  audio: { url: string; text: string } | null;
 };
 
-const initial: State = { connected: false, drivers: {}, insights: {}, commentary: [], raceControl: [], weather: null, track: [], locations: {}, events: [] };
+const initial: State = { connected: false, drivers: {}, insights: {}, commentary: [], raceControl: [], weather: null, track: [], locations: {}, telemetry: {}, ghosts: {}, audio: null };
+const byDriver = <T extends { driver_number: number }>(rows: T[], prev: Record<number, T> = {}) => {
+  const out = { ...prev };
+  for (const r of rows) out[r.driver_number] = r;
+  return out;
+};
 const last = <T,>(arr: T[], v: T, n: number) => [...arr, v].slice(-n);
 
 function reducer(s: State, m: { topic: string; data: any }): State {
   const d = m.data;
   switch (m.topic) {
     case "connected": return { ...s, connected: d };
-    case "snapshot": return { ...s, ...d, locations: {} };
+    case "snapshot": return { ...s, ...d, locations: {}, telemetry: {}, ghosts: {} };
     case "f1.drivers": return { ...s, drivers: { ...s.drivers, [d.driver_number]: d } };
     case "f1.insights": return { ...s, insights: { ...s.insights, [d.driver_number]: d } };
     case "f1.commentary": return { ...s, commentary: last(s.commentary, d, 40) };
     case "f1.race_control": return { ...s, raceControl: last(s.raceControl, d, 20) };
     case "f1.weather": return { ...s, weather: d };
-    case "f1.events": return { ...s, events: last(s.events, d, 30) };
-    case "f1.location": {
-      const locations = { ...s.locations };
-      for (const l of d) locations[l.driver_number] = l;
-      return { ...s, locations };
-    }
+    case "f1.location": return { ...s, locations: byDriver(d, s.locations) };
+    case "f1.telemetry": return { ...s, telemetry: byDriver(d, s.telemetry) };
+    case "f1.audio": return { ...s, audio: d };
+    case "ghost": return { ...s, ghosts: byDriver(d) }; // sostituisce: chi non ha più ghost (box, SC) sparisce
   }
   return s;
 }
@@ -63,3 +70,33 @@ export function useLive() {
 
 export const fmtLap = (t: number | null | undefined) => (t ? `${Math.floor(t / 60)}:${(t % 60).toFixed(3).padStart(6, "0")}` : "–");
 export const fmtGap = (g: number | null | undefined) => (g == null ? "–" : g === 0 ? "LEADER" : `+${g.toFixed(3)}`);
+
+/** Scena del circuito prodotta dal servizio `geo` (null finché non c'è o se manca: la UI ha un fallback). */
+export type Corner = { number: number; x: number; y: number; angle: number; name?: string };
+export type Scene = {
+  circuit: {
+    name: string; key: number; rotation: number; outline: number[][]; corners: Corner[];
+    pitLoss: { normal: number; sc: number; vsc: number }; lapMeters: number; raceLaps: number;
+  };
+  geo?: {
+    lat: number; lon: number; scale: number; // metri per unità F1
+    east: number[]; north: number[]; // direzioni geografiche nel sistema F1
+    terrain: { minX: number; minY: number; maxX: number; maxY: number; cols: number; rows: number; heights: number[]; uvs: number[] };
+    satellite?: string;
+    buildings: { pts: number[][]; h: number; kind: string }[];
+    woods: number[][][]; water: number[][][];
+    attribution: string;
+  };
+};
+
+export function useScene() {
+  const [scene, setScene] = useState<Scene | null>(null);
+  useEffect(() => {
+    let stop = false;
+    const load = () => fetch("/api/scene").then((r) => (r.ok ? r.json() : Promise.reject())).then((s) => !stop && setScene(s))
+      .catch(() => !stop && setTimeout(load, 10_000)); // geo può essere ancora al lavoro: riprova
+    load();
+    return () => { stop = true; };
+  }, []);
+  return scene;
+}

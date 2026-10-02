@@ -51,6 +51,16 @@ services:
     build: services/replayer
     volumes: [./data:/data]
 
+  geo:  # scena georeferenziata del circuito (OSM + satellite + rilievo), servita al gateway
+    build: services/geo
+    restart: unless-stopped
+    env_file: .env
+    volumes: [./data:/data]
+    healthcheck:
+      test: python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
+      interval: 10s
+      retries: 10
+
   # ---------- processing ----------
   spark-stream:
     <<: *py
@@ -97,6 +107,11 @@ services:
     depends_on:
       kafka-init: { condition: service_completed_successfully }
       ollama-pull: { condition: service_completed_successfully, required: false }  # senza LLM: fallback a template
+
+  tts:  # voce della telecronaca (Piper, CPU): funziona anche senza LLM
+    <<: *py
+    build: services/tts
+    volumes: [tts-audio:/audio]
 
   # ---------- storage + visualization ----------
   elasticsearch:
@@ -150,4 +165,4 @@ services:
     build: { context: services, dockerfile: gateway/Dockerfile }
     ports: ["3000:3000"]
 
-volumes: { kafka: {}, es: {}, ollama: {}, spark-checkpoints: {} }
+volumes: { kafka: {}, es: {}, ollama: {}, spark-checkpoints: {}, tts-audio: {} }

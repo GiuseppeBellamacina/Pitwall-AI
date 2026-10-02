@@ -1,0 +1,17 @@
+# Override per il PC con GPU NVIDIA (es. RTX 4070 Super, 12 GB): voce Chatterbox su GPU + Ollama (profilo ai).
+# Uso: .\start.ps1 -GPU   oppure   docker compose -f docker-compose.yml -f docker-compose.gpu.yml --profile ai up -d
+services:
+  tts:
+    image: pitwall-tts:gpu
+    build: { context: services/tts, args: { ENGINE: chatterbox } }
+    environment: { TTS_ENGINE: chatterbox, TTS_EXAGGERATION: "0.6" }
+    volumes:
+      - tts-audio:/audio
+      - ./voices:/voices              # facoltativo: voices/telecronista.wav = voce da imitare (10 s)
+      - hf-cache:/root/.cache/huggingface  # pesi del modello scaricati una volta sola
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, count: all, capabilities: [gpu] }]
+
+volumes: { hf-cache: {} }

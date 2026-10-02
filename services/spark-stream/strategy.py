@@ -8,6 +8,7 @@ import json, math, statistics
 TYRE_LIFE = {"SOFT": 20, "MEDIUM": 30, "HARD": 42, "INTERMEDIATE": 30, "WET": 40}
 UNDERCUT_GAP = 2.0   # s dall'auto davanti
 DEG_ALERT = 0.10     # s/giro
+DRS_GAP = 1.0        # s: zona DRS, "duello"
 # ponytail: pit_prob euristico (logistica su età gomma + degrado); in fase 2 lo sostituisce il modello MLlib.
 
 
@@ -55,7 +56,7 @@ def step(s: dict, rows: list[dict]):
                 s["last"] = d
                 if d < s.get("best", 1e9):
                     s["best"] = d
-                if not r.get("is_pit_out_lap"):
+                if not r.get("is_pit_out_lap") and r["lap_number"] > 1:  # il primo giro (partenza da fermo) falsa il degrado
                     s.setdefault("stint_laps", []).append((tyre_age(s), d))
         # metriche derivate
         age = tyre_age(s)
@@ -68,6 +69,10 @@ def step(s: dict, rows: list[dict]):
                         and age >= TYRE_LIFE.get(s.get("compound"), 30) / 2)
         if undercut and not s.get("undercut"):
             ev("undercut_window", interval=s["interval"], tyre_age=age)
+        battle = bool(s.get("interval") is not None and 0 < s["interval"] < DRS_GAP and s.get("pos", 1) > 1 and s.get("lap", 0) >= 1)
+        if battle and not s.get("battle"):
+            ev("battle", interval=s["interval"], pos=s.get("pos"))
+        s["battle"] = battle
         if (s["deg"] or 0) > DEG_ALERT and not s.get("deg_alert"):
             ev("tyres_dropping", deg=s["deg"], tyre_age=age)
         s["undercut"], s["deg_alert"] = undercut, (s["deg"] or 0) > DEG_ALERT
@@ -96,4 +101,8 @@ if __name__ == "__main__":
     assert ins["pit_prob"] < 0.2 and ins["undercut"] is True, ins
     s, out = step(s, [{"type": "interval", "driver_number": 16, "date": "t40", "interval": 1.2, "gap_to_leader": 3.0}])
     assert [t for t, _, _ in out] == ["f1.insights"], out  # niente eventi duplicati
+    s, out = step(s, [{"type": "interval", "driver_number": 16, "date": "t50", "interval": 0.8, "gap_to_leader": 2.6}])
+    assert [json.loads(v)["type"] for t, _, v in out if t == "f1.events"] == ["battle"], out
+    s, out = step(s, [{"type": "interval", "driver_number": 16, "date": "t51", "interval": 0.7, "gap_to_leader": 2.5}])
+    assert [t for t, _, _ in out] == ["f1.insights"], out  # il duello continua: nessun nuovo evento
     print("selftest ok")

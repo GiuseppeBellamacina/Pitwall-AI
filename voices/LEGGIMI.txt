@@ -1,0 +1,5 @@
+Voce del telecronista (solo con Chatterbox su GPU, .\start.ps1 -GPU)
+
+Metti qui un file "telecronista.wav": circa 10 secondi di parlato pulito, una sola voce, in italiano.
+Puo' essere la tua voce registrata col telefono, oppure un estratto di un audiolibro di pubblico dominio (LibriVox).
+Chatterbox imitera' timbro e accento di quella voce. Senza file usa la sua voce predefinita.
