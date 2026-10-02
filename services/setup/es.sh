@@ -1,4 +1,4 @@
-# Index template f1-*: tutti i numeri come double (evita che un primo "0" mappi un campo a long e tronchi i decimali)
+# Index template f1-*: map all numbers as double (otherwise a first "0" maps the field to long and truncates decimals)
 curl -sf -X PUT http://elasticsearch:9200/_index_template/f1 -H 'Content-Type: application/json' -d '{
   "index_patterns": ["f1-*"],
   "template": {

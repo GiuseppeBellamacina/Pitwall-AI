@@ -6,15 +6,21 @@ import PitSim from "./PitSim";
 import Tower from "./Tower";
 import TrackMap from "./TrackMap";
 import { useLive, useScene } from "./live";
+import type { CamMode } from "./Track3D";
 import { battles, neutralization } from "./strategy";
 
-const Track3D = lazy(() => import("./Track3D")); // three.js caricato solo se serve
-const CAMS = [["auto", "Regia"], ["chase", "Inseguimento"], ["onboard", "Onboard"], ["heli", "Elicottero"]] as const;
-type Cam = (typeof CAMS)[number][0];
+const Track3D = lazy(() => import("./Track3D")); // three.js is loaded only when the 3D view is used
+const CAMS: [CamMode, string][] = [["auto", "Regia"], ["chase", "Inseguimento"], ["onboard", "Onboard"], ["heli", "Elicottero"]];
 
+/** Reads a persisted UI preference, falling back to `d` when storage is unavailable. */
 const saved = (k: string, d: string) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
+/** Persists a UI preference, ignoring storage errors. */
 const save = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch {} };
 
+/**
+ * Root layout: header, timing tower, 2D/3D race stage with HUD and pit simulator,
+ * commentary feed, lap chart and race engineer chat.
+ */
 export default function App() {
   const s = useLive();
   const scene = useScene();
@@ -23,13 +29,13 @@ export default function App() {
   const [view, setView] = useState(saved("view", "3d"));
   const pick = (v: string) => { setView(v); save("view", v); };
   const [voice, setVoice] = useState(false);
-  const [cam, setCam] = useState<Cam>(saved("cam", "auto") as Cam);
+  const [cam, setCam] = useState<CamMode>(saved("cam", "auto") as CamMode);
   const [shot, setShot] = useState("");
   const player = useRef<HTMLAudioElement | null>(null);
   const [spoken, setSpoken] = useState<string | null>(null);
 
-  // voce della telecronaca: suona sempre e solo l'ultima frase (una nuova interrompe la precedente),
-  // e il sottopancia mostra quello che si sta ascoltando, così voce e scritta restano allineate
+  // Latest-only playback: a new line interrupts the previous one, and the caption shows what is
+  // being heard so voice and text stay in sync.
   useEffect(() => {
     if (!voice || !s.audio) return;
     player.current?.pause();
@@ -45,7 +51,7 @@ export default function App() {
   };
   const caption = voice ? spoken : s.commentary.at(-1)?.text;
 
-  // click su un pilota: lo seleziona e la camera lo segue; secondo click sullo stesso: torna libera
+  // Clicking a driver selects and follows them; clicking the same driver again frees the camera.
   const choose = (n: number | null) => {
     const again = n === null || n === selected;
     setSelected(again ? null : n);

@@ -3,12 +3,13 @@ import { useState } from "react";
 type Msg = { who: "me" | "ai"; text: string; source?: string };
 const SUGGEST = ["Chi rischia l'undercut?", "Come sono le gomme di Leclerc?", "Confronta NOR e PIA"];
 
-/** Domande al race engineer: POST /api/ask -> Kafka f1.questions -> agent con tool -> f1.answers. */
+/** Race engineer chat: POST /api/ask -> Kafka f1.questions -> tool-using agent -> f1.answers. */
 export default function Chat() {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
 
+  /** Sends a question and appends the answer (or an error) to the conversation. */
   async function ask(question: string) {
     if (!question.trim() || busy) return;
     setMsgs((m) => [...m, { who: "me", text: question }]);

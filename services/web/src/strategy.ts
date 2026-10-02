@@ -1,12 +1,18 @@
-// Calcoli di strategia lato client: funzioni pure sugli insights che arrivano da Spark.
+// Client-side strategy maths: pure functions over the insights computed by Spark.
 import type { Insight } from "./live";
 
 type Ins = Record<number, Insight>;
+/** Insights of classified drivers, sorted by position. */
 const ranked = (ins: Ins) => Object.values(ins).filter((i) => i.pos).sort((a, b) => a.pos - b.pos);
 
 export type Battle = { attacker: number; defender: number; interval: number };
 
-/** Coppie in zona DRS: chi è entro `limit` secondi dall'auto davanti. */
+/**
+ * Pairs in DRS range: cars within `limit` seconds of the car directly ahead.
+ * @param ins insights by driver number
+ * @param limit max interval in seconds
+ * @returns attacker/defender pairs with their interval
+ */
 export function battles(ins: Ins, limit = 1.0): Battle[] {
   const byPos = new Map(ranked(ins).map((i) => [i.pos, i]));
   return ranked(ins)
@@ -16,7 +22,13 @@ export function battles(ins: Ins, limit = 1.0): Battle[] {
 
 export type PitSim = { pos: number; lost: number; gap: number; ahead?: number; gapAhead?: number; behind?: number; gapBehind?: number };
 
-/** "Box ora?": dove rientra il pilota se si ferma adesso, dato il tempo perso in pit lane del circuito. */
+/**
+ * "Pit now?": where the driver would rejoin if they stopped now.
+ * @param ins insights by driver number
+ * @param n driver number
+ * @param pitLoss time lost in the pit lane for this circuit (s)
+ * @returns rejoin position, positions lost and neighbours with gaps, or null if the driver has no gap (e.g. lapped)
+ */
 export function pitSim(ins: Ins, n: number, pitLoss: number): PitSim | null {
   const me = ins[n];
   if (!me?.pos || me.gap == null) return null;
@@ -33,12 +45,16 @@ export function pitSim(ins: Ins, n: number, pitLoss: number): PitSim | null {
   };
 }
 
-export type Prediction = { driver_number: number; pos: number; delta: number; projGap: number | null };
+type Prediction = { driver_number: number; pos: number; delta: number; projGap: number | null };
 
 /**
- * Ordine d'arrivo previsto: distacco attuale + differenza di passo sui giri mancanti + degrado accumulato
- * + una sosta se il pilota non si è ancora fermato (obbligo di due mescole).
- * ponytail: modello lineare, ignora safety car e traffico; il degrado è limitato a 3 s per non esplodere.
+ * Predicted finishing order: current gap + pace difference over the remaining laps + accumulated
+ * degradation + one stop if the driver has not pitted yet (two-compound rule).
+ * ponytail: linear model, ignores safety cars and traffic; degradation is capped at 3 s.
+ * @param ins insights by driver number
+ * @param raceLaps total race laps
+ * @param pitLoss time lost for a stop (s)
+ * @returns predicted order with positions gained/lost (`delta`) and projected gap
  */
 export function predictedOrder(ins: Ins, raceLaps: number, pitLoss: number): Prediction[] {
   const rows = ranked(ins);
@@ -56,10 +72,11 @@ export function predictedOrder(ins: Ins, raceLaps: number, pitLoss: number): Pre
   return [...known, ...lapped].map((p, k) => ({ driver_number: p.i.driver_number, pos: k + 1, delta: p.i.pos - (k + 1), projGap: p.projGap }));
 }
 
-/** Giri di gara regolamentari: il minimo numero di giri che supera 305 km. */
-export const raceLapsFor = (lapMeters: number) => Math.ceil(305_000 / lapMeters);
-
-/** Stato neutralizzazione dagli ultimi messaggi della direzione gara: cambia il tempo perso ai box. */
+/**
+ * Current neutralization state from the latest race control messages (it changes the pit loss).
+ * @param rc race control messages, oldest first
+ * @returns "sc", "vsc" or null when racing under green
+ */
 export function neutralization(rc: { message: string }[]): "sc" | "vsc" | null {
   for (const { message: m } of [...rc].reverse()) {
     if (m.includes("VIRTUAL SAFETY CAR DEPLOYED")) return "vsc";

@@ -1,15 +1,21 @@
-// Costruttori della scena 3D. Convenzione: coordinate F1 (x, y) -> three (x·S, quota, -y·S), S = metri per unità F1.
+// 3D scene builders. Convention: F1 coordinates (x, y) -> three (x·S, height, -y·S), S = meters per F1 unit.
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Driver, Scene } from "./live";
 
-export const ELEV = 2;      // esagerazione dei dislivelli del terreno
-export const CAR_SCALE = 2; // auto un po' più grandi del vero, per vederle dall'alto
-export const TRACK_W = 12;  // larghezza pista in metri
+const ELEV = 2;      // terrain height exaggeration
+export const CAR_SCALE = 2; // cars slightly larger than life, to be visible from above
+const TRACK_W = 12;  // track width in meters
 
+/** Scale (meters per F1 unit) and terrain height sampler in F1 coordinates. */
 export type Ground = { S: number; height: (x: number, y: number) => number };
 
-/** Quota del terreno (m, già esagerata) in un punto F1: interpolazione bilineare sulla griglia di `geo`. */
+/**
+ * Builds the ground model: terrain height (m, already exaggerated) at an F1 point by bilinear
+ * interpolation on the `geo` grid; flat when there is no terrain.
+ * @param scene circuit scene, or null
+ * @returns scale and height sampler
+ */
 export function ground(scene: Scene | null): Ground {
   const S = scene?.geo?.scale ?? 0.1;
   const t = scene?.geo?.terrain;
@@ -26,9 +32,13 @@ export function ground(scene: Scene | null): Ground {
   };
 }
 
+/** Converts an F1 point to a three.js position on the ground, optionally lifted by `lift` meters. */
 export const at = (g: Ground, x: number, y: number, lift = 0) => new THREE.Vector3(x * g.S, g.height(x, y) + lift, -y * g.S);
 
-/** Terreno con rilievo e foto satellitare (UV calcolati da `geo` sulla griglia). */
+/**
+ * Terrain mesh with relief and satellite texture (UVs computed by `geo` on the grid).
+ * @returns a shadow-receiving mesh; the texture is applied once loaded
+ */
 export function makeTerrain(scene: Scene, g: Ground) {
   const t = scene.geo!.terrain;
   const pos: number[] = [], idx: number[] = [];
@@ -39,7 +49,7 @@ export function makeTerrain(scene: Scene, g: Ground) {
       pos.push(p.x, p.y, p.z);
       if (i < t.cols - 1 && j < t.rows - 1) {
         const k = j * t.cols + i;
-        idx.push(k, k + 1, k + t.cols, k + 1, k + t.cols + 1, k + t.cols); // antiorario visto dall'alto: normali in su
+        idx.push(k, k + 1, k + t.cols, k + 1, k + t.cols + 1, k + t.cols); // counter-clockwise seen from above: normals point up
       }
     }
   const geo = new THREE.BufferGeometry();
@@ -62,7 +72,11 @@ export function makeTerrain(scene: Scene, g: Ground) {
   return mesh;
 }
 
-/** Nastro d'asfalto lungo una polilinea chiusa, con linee bianche ai bordi. */
+/**
+ * Asphalt ribbon along a closed polyline, with white edge lines.
+ * @param outline circuit outline in F1 coordinates
+ * @param g ground model
+ */
 export function makeTrack(outline: number[][], g: Ground) {
   const pts = [...outline, outline[0]].map(([x, y]) => at(g, x, y, 0.15));
   const pos: number[] = [], idx: number[] = [], edgeL: THREE.Vector3[] = [], edgeR: THREE.Vector3[] = [];
@@ -81,7 +95,7 @@ export function makeTrack(outline: number[][], g: Ground) {
   geo.setIndex(idx);
   geo.computeVertexNormals();
   const group = new THREE.Group();
-  // DoubleSide: il verso dei triangoli dipende dal senso di marcia del circuito
+  // DoubleSide: triangle winding depends on the circuit's driving direction
   const asphalt = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: "#3b3f45", roughness: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2 }));
   asphalt.receiveShadow = true;
   group.add(asphalt);
@@ -90,14 +104,17 @@ export function makeTrack(outline: number[][], g: Ground) {
   return group;
 }
 
-/** Indice del punto del tracciato più vicino a (x, y). */
+/**
+ * Index of the outline point nearest to (x, y), in F1 coordinates.
+ * @returns index into `outline`
+ */
 export function nearestIndex(outline: number[][], x: number, y: number) {
   let best = 0, bd = Infinity;
   outline.forEach(([a, b], i) => { const d = (a - x) ** 2 + (b - y) ** 2; if (d < bd) { bd = d; best = i; } });
   return best;
 }
 
-/** Cordoli bianco-rossi su entrambi i lati, ±40 m attorno a ogni curva. */
+/** Red-and-white kerbs on both sides, within 40 m of each corner (single InstancedMesh). */
 export function makeKerbs(scene: Scene, g: Ground) {
   const o = scene.circuit.outline, n = o.length;
   const items: { p: THREE.Vector3; yaw: number; red: boolean }[] = [];
@@ -106,7 +123,7 @@ export function makeKerbs(scene: Scene, g: Ground) {
     const pk = at(g, o[k][0], o[k][1]);
     for (let d = -80; d <= 80 && items.length < 6000; d++) {
       const a = o[(k + d + n) % n], b = o[(k + d + 1 + n) % n];
-      if (at(g, a[0], a[1]).distanceTo(pk) > 40) continue; // solo il tratto entro 40 m dalla curva
+      if (at(g, a[0], a[1]).distanceTo(pk) > 40) continue;
       const pa = at(g, a[0], a[1], 0.2), pb = at(g, b[0], b[1], 0.2);
       const dir = pb.clone().sub(pa);
       const len = dir.length();
@@ -127,7 +144,10 @@ export function makeKerbs(scene: Scene, g: Ground) {
   return mesh;
 }
 
-/** Punto e direzione del tracciato all'indice i (per piazzare gantry, tribune, box). */
+/**
+ * Track frame at outline index i, used to place gantry, stands and pit building.
+ * @returns position, forward direction, outward side vector and yaw
+ */
 function frameAt(o: number[][], i: number, g: Ground) {
   const n = o.length, a = o[(i - 2 + n) % n], b = o[(i + 2) % n];
   const p = at(g, o[i][0], o[i][1]);
@@ -136,7 +156,7 @@ function frameAt(o: number[][], i: number, g: Ground) {
   return { p, dir, side, yaw: Math.atan2(dir.x, dir.z) };
 }
 
-/** Gantry di partenza sul punto 0 del tracciato (linea del traguardo) con i cinque semafori. */
+/** Start gantry with the five lights and the chequered finish line, at outline point 0. */
 export function makeGantry(scene: Scene, g: Ground) {
   const { p, side, yaw } = frameAt(scene.circuit.outline, 0, g);
   const grp = new THREE.Group();
@@ -156,7 +176,6 @@ export function makeGantry(scene: Scene, g: Ground) {
     light.position.copy(side.clone().multiplyScalar((k - 2) * 1.6)).setY(9).add(new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw)).multiplyScalar(-0.45));
     grp.add(light);
   }
-  // linea del traguardo a scacchi
   const c = document.createElement("canvas");
   c.width = 16; c.height = 2;
   const ctx = c.getContext("2d")!;
@@ -171,7 +190,12 @@ export function makeGantry(scene: Scene, g: Ground) {
   return grp;
 }
 
-/** true se tutti i punti (in coordinate three) distano almeno `margin` metri dal tracciato. */
+/**
+ * Checks that a footprint does not overlap the track (e.g. a stand near another corner).
+ * @param pts points in three.js coordinates
+ * @param margin minimum distance from the outline, in meters
+ * @returns true if every point is at least `margin` away from the track
+ */
 function clearOfTrack(o: number[][], g: Ground, pts: THREE.Vector3[], margin: number) {
   return pts.every((p) => {
     const [x, y] = o[nearestIndex(o, p.x / g.S, -p.z / g.S)];
@@ -179,13 +203,19 @@ function clearOfTrack(o: number[][], g: Ground, pts: THREE.Vector3[], margin: nu
   });
 }
 
-/** Angoli (più il centro) della pianta di un oggetto `obj` largo w (asse X locale) e lungo l (asse Z locale). */
+/**
+ * World-space footprint corners (plus center) of `obj`, spanning x0..x1 on local X and length l on local Z.
+ * @returns five points in three.js coordinates
+ */
 function footprint(obj: THREE.Object3D, x0: number, x1: number, l: number) {
   obj.updateMatrixWorld();
   return [[x0, -l / 2], [x1, -l / 2], [x0, l / 2], [x1, l / 2], [(x0 + x1) / 2, 0]].map(([x, z]) => new THREE.Vector3(x, 0, z).applyMatrix4(obj.matrixWorld));
 }
 
-/** Tribune a gradoni sul rettilineo principale (un lato) e palazzina box (lato opposto). */
+/**
+ * Stepped grandstands along the main straight (one side) and the pit building (opposite side).
+ * Elements that would overlap the track are skipped.
+ */
 export function makeStands(scene: Scene, g: Ground) {
   const o = scene.circuit.outline, n = o.length;
   const grp = new THREE.Group();
@@ -197,7 +227,7 @@ export function makeStands(scene: Scene, g: Ground) {
   steps.lineTo(18, 0);
   const standGeo = new THREE.ExtrudeGeometry(steps, { depth: 50, bevelEnabled: false });
   standGeo.translate(0, 0, -25);
-  // rettilineo principale: dall'ultima curva al traguardo e dal traguardo alla prima
+  // main straight: from the last corner to the first one, across the finish line
   const last = nearestIndex(o, scene.circuit.corners.at(-1)!.x, scene.circuit.corners.at(-1)!.y);
   const first = nearestIndex(o, scene.circuit.corners[0].x, scene.circuit.corners[0].y);
   const straight: number[] = [];
@@ -208,17 +238,17 @@ export function makeStands(scene: Scene, g: Ground) {
     if (lastPos && lastPos.distanceTo(f.p) < 60) continue;
     const stand = new THREE.Mesh(standGeo, seat);
     stand.castShadow = stand.receiveShadow = true;
-    // lunghezza (asse Z dell'estrusione) parallela alla pista, gradoni che salgono allontanandosi (asse X = lato esterno)
+    // rotated yaw+π: extrusion Z runs along the track, steps rise away from it along local X
     stand.position.copy(f.p).addScaledVector(f.side, TRACK_W / 2 + 8);
     stand.rotation.y = f.yaw + Math.PI;
-    if (!clearOfTrack(o, g, footprint(stand, 0, 18, 50), TRACK_W / 2 + 3)) continue; // su una curva vicina: niente tribuna
+    if (!clearOfTrack(o, g, footprint(stand, 0, 18, 50), TRACK_W / 2 + 3)) continue;
     const top = new THREE.Mesh(new THREE.BoxGeometry(20, 0.5, 50), roof);
     top.position.set(9, 16, 0);
     stand.add(top);
     grp.add(stand);
     lastPos = f.p;
   }
-  // box: blocco lungo sul lato opposto, attorno al traguardo
+  // pit building: long block on the opposite side, around the finish line
   const f0 = frameAt(o, 0, g);
   const pits = new THREE.Mesh(new THREE.BoxGeometry(14, 9, 320), new THREE.MeshStandardMaterial({ color: "#e8e8e4", roughness: 0.6 }));
   pits.position.copy(f0.p).addScaledVector(f0.side, -(TRACK_W / 2 + 26)).setY(f0.p.y + 4.5);
@@ -232,7 +262,7 @@ export function makeStands(scene: Scene, g: Ground) {
   return grp;
 }
 
-/** Cartelli delle curve: numero e nome (da OSM) a 30 m dal bordo esterno. */
+/** Corner boards with number and OSM name, 30 m outside each corner. */
 export function makeBoards(scene: Scene, g: Ground) {
   const grp = new THREE.Group();
   const o = scene.circuit.outline;
@@ -247,7 +277,7 @@ export function makeBoards(scene: Scene, g: Ground) {
     ctx.font = "bold 44px 'Barlow Condensed', sans-serif";
     ctx.fillStyle = "#ffd400"; ctx.fillRect(0, 0, cv.width, cv.height);
     ctx.fillStyle = "#1a1500"; ctx.fillText(text, 20, 47);
-    // dimensione fissa sullo schermo: leggibili da lontano, non coprono la visuale da vicino
+    // fixed screen size: readable from afar without blocking the view up close
     const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), depthWrite: false, sizeAttenuation: false }));
     spr.scale.set((cv.width / 64) * 0.022, 0.022, 1);
     spr.position.copy(f.p).addScaledVector(f.side, (c.angle > 180 ? 1 : -1) * 30).setY(f.p.y + 14);
@@ -256,15 +286,16 @@ export function makeBoards(scene: Scene, g: Ground) {
   return grp;
 }
 
+/** Polygon in F1 coordinates to a scaled THREE.Shape. */
 const toShape = (pts: number[][], S: number) => new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x * S, y * S)));
 
-/** Edifici OSM estrusi con l'altezza reale, uniti in una sola mesh (una draw call). */
+/** OSM buildings extruded to their real height, merged into a single mesh (one draw call). */
 export function makeBuildings(scene: Scene, g: Ground) {
   const geos: THREE.BufferGeometry[] = [];
   for (const b of scene.geo!.buildings) {
     if (b.pts.length < 3) continue;
     const geo = new THREE.ExtrudeGeometry(toShape(b.pts, g.S), { depth: b.h, bevelEnabled: false });
-    geo.rotateX(-Math.PI / 2); // estrusione verso l'alto; (x, y) F1 -> (x, -z) three
+    geo.rotateX(-Math.PI / 2); // extrude upward; F1 (x, y) -> three (x, -z)
     const [cx, cy] = b.pts[0];
     geo.translate(0, g.height(cx, cy) - 0.5, 0);
     geos.push(geo.index ? geo.toNonIndexed() : geo);
@@ -275,6 +306,7 @@ export function makeBuildings(scene: Scene, g: Ground) {
   return mesh;
 }
 
+/** Point-in-polygon test (ray casting). */
 function inside([x, y]: number[], poly: number[][]) {
   let ok = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
@@ -284,7 +316,7 @@ function inside([x, y]: number[], poly: number[][]) {
   return ok;
 }
 
-/** Alberi nei boschi OSM: InstancedMesh di coni, un albero ogni ~120 m², al massimo 7000. */
+/** Trees in OSM woods: InstancedMesh of cones, one per ~120 m², at most 7000, with a seeded RNG. */
 export function makeTrees(scene: Scene, g: Ground) {
   const spots: number[][] = [];
   let seed = 7;
@@ -310,6 +342,7 @@ export function makeTrees(scene: Scene, g: Ground) {
   return mesh;
 }
 
+/** Flat water surfaces from OSM polygons. */
 export function makeWater(scene: Scene, g: Ground) {
   const grp = new THREE.Group();
   const mat = new THREE.MeshStandardMaterial({ color: "#2f5d7a", roughness: 0.15, metalness: 0.3, transparent: true, opacity: 0.85 });
@@ -323,7 +356,7 @@ export function makeWater(scene: Scene, g: Ground) {
   return grp;
 }
 
-/** Pioggia: particelle in un box che segue la camera. */
+/** Rain particles in a box that follows the camera (hidden by default). */
 export function makeRain() {
   const n = 6000, pos = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) { pos[i * 3] = (Math.random() - 0.5) * 400; pos[i * 3 + 1] = Math.random() * 200; pos[i * 3 + 2] = (Math.random() - 0.5) * 400; }
@@ -334,17 +367,18 @@ export function makeRain() {
   return rain;
 }
 
+/** Tyre sidewall color per compound. */
 export const TYRE_COLOR: Record<string, string> = { SOFT: "#e8231c", MEDIUM: "#ffd400", HARD: "#f2f2f2", INTERMEDIATE: "#2fb34a", WET: "#2a6bd6" };
 
-// geometrie condivise tra le 20 auto (create una volta sola). Unità: metri, +Z = avanti, Y = alto.
 let G: Record<string, THREE.BufferGeometry> | null = null;
+/** Geometries shared by all cars, created once. Units: meters, +Z forward, Y up. */
 function carGeometries() {
   if (G) return G;
   const box = (w: number, h: number, l: number) => new THREE.BoxGeometry(w, h, l);
-  // cofano motore: profilo laterale (airbox alto davanti, scende verso il retro), estruso in larghezza
+  // engine cover: side profile (high airbox in front, sloping back), extruded across the width
   const cover = new THREE.Shape([[0.2, 0.18], [0.25, 0.98], [-0.35, 0.98], [-1.9, 0.5], [-2.05, 0.2]].map(([z, y]) => new THREE.Vector2(z, y)));
   const coverGeo = new THREE.ExtrudeGeometry(cover, { depth: 0.62, bevelEnabled: true, bevelSize: 0.06, bevelThickness: 0.06, bevelSegments: 2 });
-  coverGeo.rotateY(-Math.PI / 2).translate(0.31, 0, 0); // profilo: x -> avanti; estrusione: larghezza centrata
+  coverGeo.rotateY(-Math.PI / 2).translate(0.31, 0, 0); // profile x -> forward; extrusion centered on the width
   const nose = new THREE.CylinderGeometry(0.07, 0.27, 1.75, 10).rotateX(Math.PI / 2);
   nose.scale(1, 0.62, 1);
   const halo = new THREE.TorusGeometry(0.3, 0.035, 6, 18, Math.PI).rotateX(-Math.PI / 2);
@@ -367,6 +401,7 @@ const CARBON = new THREE.MeshStandardMaterial({ color: "#16181b", roughness: 0.5
 const RUBBER = new THREE.MeshStandardMaterial({ color: "#1b1b1b", roughness: 0.9 });
 const RIM = new THREE.MeshStandardMaterial({ color: "#3a3d42", metalness: 0.8, roughness: 0.3 });
 
+/** Race-number texture on the team color. */
 function numberTexture(num: string, team: string) {
   const c = document.createElement("canvas");
   c.width = 128; c.height = 90;
@@ -379,7 +414,12 @@ function numberTexture(num: string, team: string) {
   return t;
 }
 
-/** Monoposto F1 generata: livrea del team, numero di gara, fianchi delle gomme colorati per mescola (userData.tyreMat). */
+/**
+ * Procedural F1 car with team livery, race number and compound-colored tyre sidewalls.
+ * @param d driver (livery, number, label)
+ * @param ghost translucent ghost variant without number, label or shadows
+ * @returns a wrapper group; `userData.tyreMat` is the sidewall material to recolor
+ */
 export function makeCar(d?: Driver, ghost = false) {
   const g = carGeometries();
   const teamHex = `#${d?.team_colour ?? "888888"}`;
@@ -422,7 +462,7 @@ export function makeCar(d?: Driver, ghost = false) {
   add(g.pillar, carbon, 0, 0.6, -2.12);
   add(g.halo, carbon, 0, 0.84, 0.3);
   add(g.haloPost, carbon, 0, 0.73, 0.62);
-  if (!ghost && d) { // numero di gara sul muso e sui due lati della pinna
+  if (!ghost && d) { // race number on the nose and both sides of the fin
     const num = new THREE.MeshBasicMaterial({ map: numberTexture(String(d.driver_number), teamHex) });
     add(g.plate, num, 0, 0.42, 2.0, -Math.PI / 2 + 0.12).scale.set(0.9, 0.9, 1);
     for (const s of [-1, 1]) add(g.plate, num, s * 0.016, 1.0, -1.25).rotation.set(0, (s * Math.PI) / 2, 0);

@@ -4,14 +4,16 @@ import { fmtLap } from "./live";
 
 type Lap = { lap_number: number; lap_duration: number | null; is_pit_out_lap: boolean };
 
-/** Lap time del pilota selezionato, letti dallo storico in Elasticsearch (lato "query" del CQRS). */
+/**
+ * Driver card with pace stats and a lap-time chart read from Elasticsearch history (the CQRS query side).
+ * @param driver selected driver number
+ * @param info driver info
+ * @param insight live insight; a change of `insight.lap` triggers a reload
+ */
 export default function LapChart({ driver, info, insight }: { driver: number; info?: Driver; insight?: Insight }) {
   const [laps, setLaps] = useState<Lap[]>([]);
   useEffect(() => {
-    const load = () => fetch(`/api/history?driver=${driver}`).then((r) => r.json()).then(setLaps).catch(() => {});
-    load();
-    const t = setInterval(load, 10_000);
-    return () => clearInterval(t);
+    fetch(`/api/history?driver=${driver}`).then((r) => r.json()).then(setLaps).catch(() => {});
   }, [driver, insight?.lap]);
 
   const clean = laps.filter((l) => l.lap_duration && !l.is_pit_out_lap);

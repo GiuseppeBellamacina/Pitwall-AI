@@ -1,4 +1,4 @@
-# build context: services/  (stage 1 compila la UI React, stage 2 è il gateway che la serve)
+# Build context: services/ (stage 1 builds the React UI, stage 2 is the gateway serving it)
 FROM oven/bun:1 AS web
 WORKDIR /web
 COPY web/package.json web/bun.lock ./

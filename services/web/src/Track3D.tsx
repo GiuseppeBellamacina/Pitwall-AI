@@ -12,15 +12,28 @@ type Props = {
   weather: { date?: string; rainfall: number } | null; battles: Battle[]; ghost?: { x: number; y: number } | null;
   camMode: CamMode; onShot?: (label: string) => void;
 };
+/** Camera mode chosen by the user: "auto" runs the camera director. */
 export type CamMode = "auto" | "chase" | "onboard" | "heli";
 type Shot = "chase" | "trackside" | "onboard" | "heli" | "side";
+// Camera director: shots cycled in this order when camMode is "auto".
 const SEQUENCE: Shot[] = ["chase", "trackside", "onboard", "heli", "trackside", "side"];
-export const SHOT_LABEL: Record<Shot, string> = { chase: "Inseguimento", trackside: "Camera a bordo pista", onboard: "Onboard", heli: "Elicottero", side: "Carrellata laterale" };
+const SHOT_LABEL: Record<Shot, string> = { chase: "Inseguimento", trackside: "Camera a bordo pista", onboard: "Onboard", heli: "Elicottero", side: "Carrellata laterale" };
 type Car = { obj: THREE.Group; target: THREE.Vector3; heading: number; last?: Loc; compound?: string };
 
 const NIGHT = new THREE.Color("#0b1020"), DUSK = new THREE.Color("#d79a6a"), DAY = new THREE.Color("#9cc3e4");
 
-/** Vista 3D: mondo reale dal servizio `geo` (satellite, rilievo, edifici, boschi) + elementi generati + auto live. */
+/**
+ * 3D race view: real-world environment from the `geo` service (satellite, terrain, buildings, woods),
+ * generated trackside elements, live cars, ghost car, DRS battle lines, real sun position and rain.
+ *
+ * The renderer is created once; props are read each frame through a ref. The environment is rebuilt
+ * when the scene arrives (or, without a scene, when the live track trace is long enough).
+ * @param props.scene circuit scene from `geo`, or null (fallback built from `track`)
+ * @param props.selected selected driver; `follow` makes the camera track it (or the leader)
+ * @param props.camMode fixed shot or "auto" director; `onShot` receives the current shot label
+ * @param props.ghost best-lap ghost of the selected driver, if any
+ * @param props.onPick called with the driver number when a car is clicked
+ */
 export default function Track3D(props: Props) {
   const box = useRef<HTMLDivElement>(null);
   const data = useRef(props);
@@ -59,7 +72,7 @@ export default function Track3D(props: Props) {
     const ray = new THREE.Raycaster();
     let down = { x: 0, y: 0 };
     const onDown = (e: PointerEvent) => { down = { x: e.clientX, y: e.clientY }; };
-    const onUp = (e: PointerEvent) => { // click (non trascinamento) su un'auto: la seleziona
+    const onUp = (e: PointerEvent) => { // a click (not a drag) on a car selects it
       if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) return;
       const r = renderer.domElement.getBoundingClientRect();
       ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
@@ -72,10 +85,13 @@ export default function Track3D(props: Props) {
 
     const sunDir = new THREE.Vector3(), camPos = new THREE.Vector3(), look = new THREE.Vector3(), lookNow = new THREE.Vector3();
     const fwd = new THREE.Vector3(), side = new THREE.Vector3(), fixed = new THREE.Vector3();
-    // regia: inquadratura corrente, fino a quando dura, e se il prossimo frame è uno stacco netto
+    // Director state: current shot, its end time, sequence step, whether the next frame is a hard cut.
     let shot: Shot = "chase", shotUntil = 0, step = 0, cut = true, told = "";
 
-    /** Camera fissa a bordo pista sulla prossima curva davanti all'auto (null senza scena). */
+    /**
+     * Fixed trackside camera position at the next corner ahead of the car.
+     * @returns world position, or null without a scene or corners
+     */
     const tracksideFor = (car: THREE.Vector3) => {
       const sc = data.current.scene, g = world.current!.g;
       if (!sc) return null;
@@ -110,7 +126,7 @@ export default function Track3D(props: Props) {
           scene.add(car.obj);
           car.obj.position.copy(at(g, l.x, l.y));
         }
-        if (car.last !== l) { // nuovo campione: obiettivo e direzione di marcia
+        if (car.last !== l) { // new sample: update target and heading
           const t = at(g, l.x, l.y);
           const d = t.clone().sub(car.target);
           if (d.lengthSq() > 1) car.heading = Math.atan2(d.x, d.z);
@@ -120,14 +136,14 @@ export default function Track3D(props: Props) {
         const a = 1 - Math.exp(-dt * 6);
         car.obj.position.lerp(car.target, a);
         car.obj.rotation.y += Math.atan2(Math.sin(car.heading - car.obj.rotation.y), Math.cos(car.heading - car.obj.rotation.y)) * a;
-        const tcam = p.follow && shot === "onboard" && l.driver_number === (p.selected ?? leaderNow); // T-cam sopra l'airbox
+        const tcam = p.follow && shot === "onboard" && l.driver_number === (p.selected ?? leaderNow); // T-cam above the airbox: hide label, no scaling
         car.obj.scale.setScalar(tcam ? 1 : l.driver_number === p.selected ? 1.5 : 1);
         car.obj.getObjectByName("label")!.visible = !tcam;
-        const comp = p.insights[l.driver_number]?.compound; // fianco gomme = mescola montata ora
+        const comp = p.insights[l.driver_number]?.compound; // tyre sidewall shows the current compound
         if (comp && comp !== car.compound) { car.obj.userData.tyreMat.color.set(TYRE_COLOR[comp] ?? "#888"); car.compound = comp; }
       }
 
-      // ghost del miglior giro del pilota seguito
+      // best-lap ghost of the selected driver
       if (p.ghost && p.selected != null) {
         if (!ghostCar || ghostCar.userData.driver !== p.selected) {
           if (ghostCar) scene.remove(ghostCar);
@@ -141,7 +157,7 @@ export default function Track3D(props: Props) {
         ghostCar.position.lerp(t, 1 - Math.exp(-dt * 6));
       } else if (ghostCar) { scene.remove(ghostCar); ghostCar = null; }
 
-      // linee tra le auto in battaglia (zona DRS)
+      // lines between cars in DRS battles
       battleLines.clear();
       for (const b of p.battles) {
         const A = cars.get(b.attacker)?.obj.position, B = cars.get(b.defender)?.obj.position;
@@ -156,7 +172,7 @@ export default function Track3D(props: Props) {
         const car = focus.obj.position, h = focus.obj.rotation.y;
         fwd.set(Math.sin(h), 0, Math.cos(h));
         side.set(Math.cos(h), 0, -Math.sin(h));
-        // scelta dell'inquadratura: fissa se l'utente ne sceglie una, altrimenti regia a rotazione
+        // fixed shot if the user picked one, otherwise the director rotates through SEQUENCE
         if (p.camMode !== "auto") { if (shot !== p.camMode) { shot = p.camMode; cut = true; } }
         else if (now > shotUntil || (shot === "trackside" && fixed.distanceTo(car) > 280)) {
           shot = SEQUENCE[step++ % SEQUENCE.length];
@@ -174,17 +190,17 @@ export default function Track3D(props: Props) {
           case "heli": { const a = now * 0.00012; camPos.set(car.x + Math.cos(a) * 150, car.y + 120, car.z + Math.sin(a) * 150); look.copy(car); break; }
           case "side": camPos.copy(car).addScaledVector(side, 20 * C).addScaledVector(fwd, -4 * C).setY(car.y + 8 * C); look.copy(car).addScaledVector(fwd, 6 * C); break;
         }
-        const clear = shot === "onboard" ? 0.5 : 5; // mai sotto il terreno
+        const clear = shot === "onboard" ? 0.5 : 5; // never below the terrain
         camPos.y = Math.max(camPos.y, g.height(camPos.x / g.S, -camPos.z / g.S) + clear);
         const rate = shot === "onboard" ? 25 : shot === "trackside" ? 50 : 3.5;
-        // onboard: camera solidale all'auto (con l'inseguimento morbido, a 5x resterebbe metri indietro)
+        // onboard is rigidly attached to the car: smoothing would leave it metres behind at scaled size
         if (cut || shot === "onboard") { camera.position.copy(camPos); lookNow.copy(look); cut = false; }
         else { camera.position.lerp(camPos, 1 - Math.exp(-dt * rate)); lookNow.lerp(look, 1 - Math.exp(-dt * 8)); }
         camera.lookAt(lookNow);
         controls.target.copy(lookNow);
       } else controls.update();
 
-      // sole reale (ora degli eventi + luogo) e pioggia: aggiornati una volta al secondo
+      // real sun (event time + location) and rain, updated once per second
       if (now - sunAt > 1000) {
         sunAt = now;
         const geo = p.scene?.geo;
@@ -223,7 +239,6 @@ export default function Track3D(props: Props) {
     return () => { cancelAnimationFrame(raf); ro.disconnect(); controls.dispose(); renderer.dispose(); el.removeChild(renderer.domElement); };
   }, []);
 
-  // ambiente: ricostruito quando arriva la scena di `geo` (o, senza scena, quando la traccia live è completa)
   const fallbackReady = props.track.length >= 1500 ? 1500 : props.track.length >= 300 ? 300 : 0;
   const key = props.scene ? `scene-${props.scene.circuit.key}` : `track-${fallbackReady}`;
   useEffect(() => {
@@ -243,7 +258,7 @@ export default function Track3D(props: Props) {
       outline = props.track.filter((_, i) => i % 3 === 0);
       env.add(makeTrack(outline, g));
     }
-    if (!sc?.geo) { // senza satellite: un prato neutro sotto la pista
+    if (!sc?.geo) { // no satellite data: plain lawn under the track
       const lawn = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000), new THREE.MeshStandardMaterial({ color: "#3d4a36" }));
       lawn.rotation.x = -Math.PI / 2;
       lawn.position.y = -0.5;
@@ -252,7 +267,7 @@ export default function Track3D(props: Props) {
     }
     w.env = env;
     w.scene.add(env);
-    // inquadra il circuito
+    // frame the whole circuit
     const pts = outline.map(([x, y]) => at(g, x, y));
     const b = new THREE.Box3().setFromPoints(pts);
     const c = b.getCenter(new THREE.Vector3()), r = b.getSize(new THREE.Vector3()).length() / 2;

@@ -1,6 +1,12 @@
 import type { Driver, Ghost, Insight, Telemetry } from "./live";
 
-/** Grafica onboard del pilota seguito: velocità, marcia, giri motore, pedali, DRS e delta sul suo giro migliore. */
+/**
+ * Onboard overlay for the followed driver: speed, gear, RPM, pedals, DRS and delta to their best lap.
+ * @param t latest telemetry (nothing is rendered without it)
+ * @param d driver info
+ * @param ins driver insight (position)
+ * @param ghost ghost-lap delta, if available
+ */
 export default function Hud({ t, d, ins, ghost }: { t?: Telemetry; d?: Driver; ins?: Insight; ghost?: Ghost }) {
   if (!t) return null;
   const drs = t.drs >= 10;

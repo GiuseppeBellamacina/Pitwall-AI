@@ -1,5 +1,5 @@
-// Gateway / BFF: unico ingresso del browser.
-// Kafka -> materialized view in memoria + fan-out WebSocket; /api/ask = request-reply su Kafka; /api/history = query su ES.
+// Gateway / BFF: the browser's single entry point.
+// Kafka -> in-memory materialized view + WebSocket fan-out; /api/ask = request-reply over Kafka; /api/history = ES query.
 import { Kafka, logLevel } from "kafkajs";
 import { Ghosts } from "./ghost";
 
@@ -9,24 +9,31 @@ const GEO = process.env.GEO ?? "http://geo:8000";
 const TTS = process.env.TTS ?? "http://tts:8000";
 const kafka = new Kafka({ clientId: "gateway", brokers: [process.env.KAFKA ?? "kafka:9092"], logLevel: logLevel.WARN });
 const producer = kafka.producer();
-const consumer = kafka.consumer({ groupId: `gateway-${crypto.randomUUID()}` }); // gruppo privato: ogni gateway vede tutto
+const consumer = kafka.consumer({ groupId: `gateway-${crypto.randomUUID()}` }); // private group: every gateway instance sees every message
 
-// ---- materialized view (snapshot inviato a ogni nuovo client) ----
+// Materialized view, sent as a snapshot to every new client.
 const view = {
   drivers: {} as Record<number, any>,
   insights: {} as Record<number, any>,
   commentary: [] as any[],
   raceControl: [] as any[],
   weather: null as any,
-  track: [] as [number, number, number][], // traccia del circuito (x, y, quota z) dalle prime posizioni di un pilota
+  track: [] as [number, number, number][], // circuit trace (x, y, z) from the first positions of one driver
 };
 let trackDriver: number | null = null;
-const locations = new Map<number, any>(); // conflation: solo l'ultima posizione per pilota
-const telemetry = new Map<number, any>(); // idem per la telemetria (HUD onboard)
+const locations = new Map<number, any>(); // conflation: only the latest position per driver
+const telemetry = new Map<number, any>(); // same for telemetry (onboard HUD)
 const ghosts = new Ghosts();
 const pending = new Map<string, (v: any) => void>(); // request-reply: correlation id -> resolver
+/** Appends `v` to `arr`, dropping the oldest item beyond `max`. */
 const push = (arr: any[], v: any, max: number) => { arr.push(v); if (arr.length > max) arr.shift(); };
 
+/**
+ * Updates the materialized view with a Kafka message.
+ * @param topic Kafka topic
+ * @param v decoded message
+ * @returns true if the message should be broadcast immediately, false if it is batched or internal
+ */
 function apply(topic: string, v: any) {
   switch (topic) {
     case "f1.drivers": view.drivers[v.driver_number] = v; break;
@@ -44,7 +51,7 @@ function apply(topic: string, v: any) {
       ghosts.addLocation(v.driver_number, Date.parse(v.date), v.x, v.y);
       trackDriver ??= v.driver_number;
       if (v.driver_number === trackDriver && view.track.length < 1500) view.track.push([v.x, v.y, v.z]);
-      return false; // inviato a lotti dal timer
+      return false; // sent in batches by the timer
   }
   return true;
 }
@@ -69,6 +76,11 @@ const server = Bun.serve({
   },
 });
 
+/**
+ * Request-reply over Kafka: publishes the question with a correlation id and waits up to 90 s for the answer.
+ * @param question user question
+ * @returns JSON response with the answer (or a timeout answer)
+ */
 async function ask(question: string) {
   if (!question?.trim()) return Response.json({ error: "domanda vuota" }, { status: 400 });
   const id = crypto.randomUUID();
@@ -80,7 +92,11 @@ async function ask(question: string) {
   return Response.json(await reply);
 }
 
-/** Proxy verso un servizio interno: il browser parla solo col gateway (BFF). */
+/**
+ * Proxies an internal service so the browser only talks to the gateway.
+ * @param target internal URL
+ * @param gzip compress the body (used for the large scene JSON)
+ */
 async function proxy(target: string, gzip = false) {
   const r = await fetch(target).catch(() => null);
   if (!r?.ok) return new Response(null, { status: r?.status ?? 502 });
@@ -89,6 +105,11 @@ async function proxy(target: string, gzip = false) {
   return new Response(Bun.gzipSync(new Uint8Array(await r.arrayBuffer())), { headers: { ...headers, "Content-Encoding": "gzip" } });
 }
 
+/**
+ * Lap history of a driver for the current session, from Elasticsearch.
+ * @param driver driver number
+ * @returns JSON array of `{ lap_number, lap_duration, is_pit_out_lap }`
+ */
 async function history(driver: number) {
   const r = await fetch(`${ES}/f1-timing/_search`, {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -100,7 +121,7 @@ async function history(driver: number) {
   return Response.json((r?.hits?.hits ?? []).map((h: any) => h._source));
 }
 
-setInterval(() => { // lotti ogni 200 ms: posizioni, telemetria e ghost (solo l'ultimo valore per pilota)
+setInterval(() => { // every 200 ms: batched positions, telemetry and ghosts (latest value per driver)
   if (!locations.size) return;
   server.publish("live", JSON.stringify({ topic: "f1.location", data: [...locations.values()] }));
   server.publish("live", JSON.stringify({ topic: "f1.telemetry", data: [...telemetry.values()] }));
@@ -116,7 +137,7 @@ await consumer.subscribe({ topics: ["f1.location", "f1.telemetry", "f1.timing", 
 await consumer.run({
   eachMessage: async ({ topic, message }) => {
     let v: any;
-    try { v = JSON.parse(message.value!.toString()); } catch { return; } // messaggio malformato: lo gestisce la DLQ a monte
+    try { v = JSON.parse(message.value!.toString()); } catch { return; } // malformed: handled by the upstream DLQ
     if (v.session_key !== SESSION) return;
     if (apply(topic, v)) server.publish("live", JSON.stringify({ topic, data: v }));
   },

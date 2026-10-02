@@ -6,12 +6,13 @@ export type Insight = {
   last: number | null; best: number | null; pits: number;
 };
 export type Driver = { driver_number: number; name_acronym: string; full_name: string; last_name?: string; team_name: string; team_colour: string };
-export type Commentary = { date: string; text: string; source: "llm" | "template" };
+type Commentary = { date: string; text: string; source: "llm" | "template" };
 export type Loc = { driver_number: number; x: number; y: number; z?: number };
 export type Telemetry = { driver_number: number; speed: number; rpm: number; n_gear: number; throttle: number; brake: number; drs: number };
 export type Ghost = { driver_number: number; x: number; y: number; delta: number };
 
-export type State = {
+/** Live race state, built from the gateway snapshot and WebSocket updates. */
+type State = {
   connected: boolean;
   drivers: Record<number, Driver>;
   insights: Record<number, Insight>;
@@ -26,13 +27,16 @@ export type State = {
 };
 
 const initial: State = { connected: false, drivers: {}, insights: {}, commentary: [], raceControl: [], weather: null, track: [], locations: {}, telemetry: {}, ghosts: {}, audio: null };
+/** Merges rows into a record keyed by driver number (on top of `prev`). */
 const byDriver = <T extends { driver_number: number }>(rows: T[], prev: Record<number, T> = {}) => {
   const out = { ...prev };
   for (const r of rows) out[r.driver_number] = r;
   return out;
 };
+/** Appends `v` and keeps only the last `n` items. */
 const last = <T,>(arr: T[], v: T, n: number) => [...arr, v].slice(-n);
 
+/** Applies one gateway message (`{ topic, data }`) to the live state. */
 function reducer(s: State, m: { topic: string; data: any }): State {
   const d = m.data;
   switch (m.topic) {
@@ -46,12 +50,15 @@ function reducer(s: State, m: { topic: string; data: any }): State {
     case "f1.location": return { ...s, locations: byDriver(d, s.locations) };
     case "f1.telemetry": return { ...s, telemetry: byDriver(d, s.telemetry) };
     case "f1.audio": return { ...s, audio: d };
-    case "ghost": return { ...s, ghosts: byDriver(d) }; // sostituisce: chi non ha più ghost (box, SC) sparisce
+    case "ghost": return { ...s, ghosts: byDriver(d) }; // replaces: drivers without a ghost (pit, SC) disappear
   }
   return s;
 }
 
-/** Un solo WebSocket verso il gateway, con riconnessione automatica. */
+/**
+ * Opens a single WebSocket to the gateway, reconnecting every 2 s when it drops.
+ * @returns the live race state
+ */
 export function useLive() {
   const [state, dispatch] = useReducer(reducer, initial);
   useEffect(() => {
@@ -68,19 +75,21 @@ export function useLive() {
   return state;
 }
 
+/** Formats a lap time in seconds as `m:ss.sss` ("–" when missing). */
 export const fmtLap = (t: number | null | undefined) => (t ? `${Math.floor(t / 60)}:${(t % 60).toFixed(3).padStart(6, "0")}` : "–");
+/** Formats a gap to the leader as `+s.sss` ("LEADER" for 0, "–" when missing). */
 export const fmtGap = (g: number | null | undefined) => (g == null ? "–" : g === 0 ? "LEADER" : `+${g.toFixed(3)}`);
 
-/** Scena del circuito prodotta dal servizio `geo` (null finché non c'è o se manca: la UI ha un fallback). */
-export type Corner = { number: number; x: number; y: number; angle: number; name?: string };
+type Corner = { number: number; x: number; y: number; angle: number; name?: string };
+/** Circuit scene produced by the `geo` service. */
 export type Scene = {
   circuit: {
     name: string; key: number; rotation: number; outline: number[][]; corners: Corner[];
     pitLoss: { normal: number; sc: number; vsc: number }; lapMeters: number; raceLaps: number;
   };
   geo?: {
-    lat: number; lon: number; scale: number; // metri per unità F1
-    east: number[]; north: number[]; // direzioni geografiche nel sistema F1
+    lat: number; lon: number; scale: number; // meters per F1 unit
+    east: number[]; north: number[]; // geographic directions in F1 coordinates
     terrain: { minX: number; minY: number; maxX: number; maxY: number; cols: number; rows: number; heights: number[]; uvs: number[] };
     satellite?: string;
     buildings: { pts: number[][]; h: number; kind: string }[];
@@ -89,12 +98,16 @@ export type Scene = {
   };
 };
 
+/**
+ * Loads the circuit scene from `/api/scene`, retrying every 10 s (geo may still be building it).
+ * @returns the scene, or null until available (the UI has a fallback)
+ */
 export function useScene() {
   const [scene, setScene] = useState<Scene | null>(null);
   useEffect(() => {
     let stop = false;
     const load = () => fetch("/api/scene").then((r) => (r.ok ? r.json() : Promise.reject())).then((s) => !stop && setScene(s))
-      .catch(() => !stop && setTimeout(load, 10_000)); // geo può essere ancora al lavoro: riprova
+      .catch(() => !stop && setTimeout(load, 10_000));
     load();
     return () => { stop = true; };
   }, []);

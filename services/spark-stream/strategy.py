@@ -1,24 +1,47 @@
-"""Logica di strategia per UN pilota: funzione pura step(state, rows) -> (state, outputs).
+"""Strategy logic for ONE driver: the pure function step(state, rows) -> (state, outputs).
 
-Spark la chiama dentro applyInPandasWithState (stato per driver_number); qui niente Spark, così si testa da sola.
-Output: tuple (topic, key, value_json) pronte per il sink Kafka.
+Spark calls it inside applyInPandasWithState (state keyed by driver_number). It has no Spark
+dependency, so it can be tested on its own (`python strategy.py`). Outputs are
+(topic, key, value_json) tuples ready for the Kafka sink: one f1.insights snapshot per batch
+plus edge-triggered f1.events (overtake, new_tyres, pit, undercut_window, battle, tyres_dropping).
 """
 import json, math, statistics
 
 TYRE_LIFE = {"SOFT": 20, "MEDIUM": 30, "HARD": 42, "INTERMEDIATE": 30, "WET": 40}
-UNDERCUT_GAP = 2.0   # s dall'auto davanti
-DEG_ALERT = 0.10     # s/giro
-DRS_GAP = 1.0        # s: zona DRS, "duello"
-# ponytail: pit_prob euristico (logistica su età gomma + degrado); in fase 2 lo sostituisce il modello MLlib.
+UNDERCUT_GAP = 2.0   # s to the car ahead
+DEG_ALERT = 0.10     # s/lap
+DRS_GAP = 1.0        # s: DRS range, i.e. a "battle"
 
 
 def pit_prob(compound, age, deg):
+    """Estimate the probability that the driver pits soon.
+
+    Heuristic: logistic on tyre age (relative to the compound's expected life) and
+    degradation; replace with the MLlib model.
+
+    Args:
+        compound: Tyre compound (e.g. "MEDIUM"); unknown compounds assume a 30-lap life.
+        age: Tyre age in laps.
+        deg: Degradation in s/lap, or None.
+
+    Returns:
+        The probability in [0, 1], rounded to 2 decimals.
+    """
     z = (age - TYRE_LIFE.get(compound, 30)) / 4 + max(deg or 0, 0) * 8
     return round(1 / (1 + math.exp(-z)), 2)
 
 
 def degradation(laps):
-    """Pendenza (s/giro) dei lap time puliti sull'età gomma. Scarta outlier (SC, traffico) oltre +7% del best."""
+    """Compute tyre degradation as the slope of lap time over tyre age.
+
+    Laps slower than the best by more than 7% (safety car, traffic) are discarded as outliers.
+
+    Args:
+        laps: List of (tyre_age, lap_duration) pairs of the current stint.
+
+    Returns:
+        The linear-regression slope in s/lap (3 decimals), or None with fewer than 4 clean laps.
+    """
     if len(laps) < 4:
         return None
     best = min(d for _, d in laps)
@@ -29,6 +52,19 @@ def degradation(laps):
 
 
 def step(s: dict, rows: list[dict]):
+    """Apply a batch of timing rows of one driver to its state.
+
+    Rows are processed in `date` order. Events are edge-triggered: undercut, battle and
+    tyre alerts are emitted only when the condition switches from false to true.
+
+    Args:
+        s: Driver state (mutated and returned); empty dict for a new driver.
+        rows: f1.timing events of this driver (types position, interval, stint, pit, lap).
+
+    Returns:
+        A tuple (state, outputs) where outputs is a list of (topic, key, value_json) for
+        f1.events plus one final f1.insights snapshot.
+    """
     out = []
     n = None
     for r in sorted(rows, key=lambda r: r["date"]):
@@ -56,15 +92,14 @@ def step(s: dict, rows: list[dict]):
                 s["last"] = d
                 if d < s.get("best", 1e9):
                     s["best"] = d
-                if not r.get("is_pit_out_lap") and r["lap_number"] > 1:  # il primo giro (partenza da fermo) falsa il degrado
+                if not r.get("is_pit_out_lap") and r["lap_number"] > 1:  # lap 1 (standing start) would skew degradation
                     s.setdefault("stint_laps", []).append((tyre_age(s), d))
-        # metriche derivate
         age = tyre_age(s)
         laps = s.get("stint_laps", [])
         s["deg"] = degradation(laps)
         s["pace"] = round(statistics.fmean(d for _, d in laps[-5:]), 3) if laps else None
         s["pit_prob"] = pit_prob(s.get("compound"), age, s["deg"])
-        # finestra di undercut: attaccato all'auto davanti e gomma oltre metà vita (prima nessuno si ferma)
+        # undercut window: close to the car ahead and tyres past half their life
         undercut = bool(s.get("interval") is not None and s["interval"] < UNDERCUT_GAP and s.get("pos", 1) > 1
                         and age >= TYRE_LIFE.get(s.get("compound"), 30) / 2)
         if undercut and not s.get("undercut"):
@@ -83,6 +118,14 @@ def step(s: dict, rows: list[dict]):
 
 
 def tyre_age(s):
+    """Compute the current tyre age in laps.
+
+    Args:
+        s: Driver state.
+
+    Returns:
+        Age at stint start plus laps completed in the stint, or 0 if no stint is known.
+    """
     return s.get("age0", 0) + max(0, s.get("lap", 0) - s.get("stint_start", 1) + 1) if "compound" in s else 0
 
 
@@ -100,9 +143,9 @@ if __name__ == "__main__":
     ins = json.loads(out[-1][2])
     assert ins["pit_prob"] < 0.2 and ins["undercut"] is True, ins
     s, out = step(s, [{"type": "interval", "driver_number": 16, "date": "t40", "interval": 1.2, "gap_to_leader": 3.0}])
-    assert [t for t, _, _ in out] == ["f1.insights"], out  # niente eventi duplicati
+    assert [t for t, _, _ in out] == ["f1.insights"], out  # no duplicate events
     s, out = step(s, [{"type": "interval", "driver_number": 16, "date": "t50", "interval": 0.8, "gap_to_leader": 2.6}])
     assert [json.loads(v)["type"] for t, _, v in out if t == "f1.events"] == ["battle"], out
     s, out = step(s, [{"type": "interval", "driver_number": 16, "date": "t51", "interval": 0.7, "gap_to_leader": 2.5}])
-    assert [t for t, _, _ in out] == ["f1.insights"], out  # il duello continua: nessun nuovo evento
+    assert [t for t, _, _ in out] == ["f1.insights"], out  # ongoing battle: no new event
     print("selftest ok")

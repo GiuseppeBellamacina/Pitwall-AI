@@ -10,7 +10,13 @@ type Props = {
   onSelect: (n: number) => void; raceLaps: number; pitLoss: number;
 };
 
-/** Classifica stile lavagna dei box: 20 righe che riempiono sempre l'altezza disponibile. */
+/**
+ * Timing tower with live and predicted-finish tabs; drivers in DRS battles are highlighted.
+ * @param selected selected driver, or null
+ * @param onSelect called with the clicked driver number
+ * @param raceLaps total race laps (for the prediction)
+ * @param pitLoss current pit-lane time loss (for the prediction)
+ */
 export default function Tower({ insights, drivers, selected, onSelect, raceLaps, pitLoss }: Props) {
   const [mode, setMode] = useState<"live" | "pred">("live");
   const live = Object.values(insights).filter((r) => r.pos).sort((a, b) => a.pos - b.pos);

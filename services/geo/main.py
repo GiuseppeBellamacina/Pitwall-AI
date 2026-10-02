@@ -1,8 +1,16 @@
-"""Geo: costruisce la scena georeferenziata del circuito e la serve via HTTP (Cache-Aside su data/<sessione>/).
+"""Geo: builds the georeferenced 3D scene of the circuit and serves it over HTTP.
 
-1. tracciato + curve + pit loss da MultiViewer (stesse coordinate della telemetria OpenF1)
-2. georeferenziazione: ICP + Umeyama allineano il tracciato F1 alle `highway=raceway` di OpenStreetMap
-3. edifici, boschi, acqua (OSM), rilievo (Terrarium), satellite (Esri) -> tutto convertito in coordinate F1
+Role in the architecture: a side service (no Kafka) used by the web UI through the gateway.
+It reads the session metadata cached by the replayer (DATA_DIR/<session>/session.json) and
+applies Cache-Aside on the same folder: the scene is built once, then served from disk.
+
+1. Track outline, corners and pit loss from MultiViewer (same coordinates as OpenF1 telemetry).
+2. Georeferencing: FFT coarse search + ICP + Umeyama align the F1 outline to the OpenStreetMap
+   `highway=raceway` ways.
+3. Buildings, woods, water (OSM), elevation (Terrarium) and satellite imagery (Esri), all
+   converted to F1 coordinates.
+
+Endpoints: GET /health, /scene.json (503 while building), /satellite.jpg.
 """
 import io, json, math, os, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,18 +25,29 @@ SESSION = os.getenv("SESSION_KEY", "9590")
 UA = {"User-Agent": "pitwall-tap-unict/1.0 (progetto universitario)"}
 OVERPASS = ["https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass-api.de/api/interpreter",
             "https://overpass.private.coffee/api/interpreter"]
-MARGIN = 800      # metri di contesto attorno alla pista
+MARGIN = 800      # metres of context around the track
 SAT_ZOOM = 17     # ~1 m/pixel
-GRID = 96         # risoluzione della griglia del terreno
+GRID = 96         # terrain grid resolution
 ATTRIBUTION = "Tracciato © MultiViewer · mappa © OpenStreetMap contributors · rilievo Mapzen Terrarium · satellite © Esri, Maxar, Earthstar Geographics"
 
 state = {"scene": None, "error": None}
 
 
-# ---------- geometria ----------
+# ---------- geometry ----------
 def umeyama(src, dst, scale=None, lim=(0.09, 0.11)):
-    """Similitudine (s, R, t) che minimizza |s R src + t - dst|² (Umeyama 1991). Con `scale` dato: solo R, t.
-    La scala è limitata: con corrispondenze parziali l'ICP tende a "rimpicciolire" la pista."""
+    """Estimate the similarity (s, R, t) minimizing |s R src + t - dst|² (Umeyama 1991).
+
+    The scale is clamped to `lim`: with partial correspondences ICP tends to shrink the track.
+
+    Args:
+        src: (N, 2) source points.
+        dst: (N, 2) corresponding destination points.
+        scale: Fixed scale; if given only R and t are estimated.
+        lim: (min, max) bounds for the estimated scale.
+
+    Returns:
+        A tuple (s, R, t): scale, 2x2 rotation matrix and translation vector.
+    """
     ms, md = src.mean(0), dst.mean(0)
     a, b = src - ms, dst - md
     U, S, Vt = np.linalg.svd(b.T @ a / len(src))
@@ -39,7 +58,17 @@ def umeyama(src, dst, scale=None, lim=(0.09, 0.11)):
 
 
 def nearest(p, q):
-    """Per ogni punto di p: indice e distanza del punto più vicino in q (brute force a blocchi)."""
+    """Find, for every point of p, the nearest point of q.
+
+    Brute force in blocks of 256 rows to bound memory.
+
+    Args:
+        p: (N, 2) query points.
+        q: (M, 2) reference points.
+
+    Returns:
+        A tuple (idx, dist): index into q and Euclidean distance, both of length N.
+    """
     idx, dist = np.empty(len(p), int), np.empty(len(p))
     for i in range(0, len(p), 256):
         d = ((p[i:i + 256, None, :] - q[None, :, :]) ** 2).sum(-1)
@@ -49,23 +78,44 @@ def nearest(p, q):
 
 
 def rot(deg):
+    """Build a 2D rotation matrix.
+
+    Args:
+        deg: Counter-clockwise angle in degrees.
+
+    Returns:
+        The 2x2 rotation matrix.
+    """
     a = math.radians(deg)
     return np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
 
 
 def coarse(src, dst, s0, sigma=3.0):
-    """Ricerca globale: per ogni rotazione/specchiatura una correlazione FFT tra la pista F1 rasterizzata e le
-    piste OSM sfocate dà la traslazione migliore. Restituisce i candidati (punteggio, R, t, m) ordinati."""
+    """Global search for the initial alignment, used to seed ICP.
+
+    ICP only converges locally, so for every rotation (7.5° steps) and mirroring an FFT
+    cross-correlation between the rasterized F1 track and the blurred OSM raceways gives the
+    best translation in one shot.
+
+    Args:
+        src: (N, 2) F1 outline.
+        dst: (M, 2) densified OSM raceway points in local metres.
+        s0: Initial scale (metres per F1 unit).
+        sigma: Gaussian blur radius in grid cells.
+
+    Returns:
+        Candidates (score, R, t, m) sorted by decreasing score, where m is the mirror vector.
+    """
     lo = dst.min(0) - 300
     span = np.ptp(src, 0).max() * s0
-    res = max(4.0, (np.ptp(dst, 0).max() + 600 + span) / 1024)  # griglia al massimo ~1024 px
+    res = max(4.0, (np.ptp(dst, 0).max() + 600 + span) / 1024)  # grid of at most ~1024 px
     H, W = (np.ceil((dst.max(0) + 300 - lo) / res) + span / res).astype(int)[::-1]
     occ = np.zeros((H, W))
     px = ((dst - lo) / res).astype(int)
     occ[px[:, 1], px[:, 0]] = 1
     gy, gx = np.fft.fftfreq(H)[:, None] * H, np.fft.fftfreq(W)[None, :] * W
     kernel = np.exp(-(gx ** 2 + gy ** 2) / (2 * sigma ** 2))
-    F = np.fft.rfft2(occ) * np.fft.rfft2(kernel)  # campo "vicinanza alle piste OSM"
+    F = np.fft.rfft2(occ) * np.fft.rfft2(kernel)  # "closeness to OSM raceways" field
     out = []
     for mirror in (1, -1):
         m = np.array([1, mirror])
@@ -85,8 +135,21 @@ def coarse(src, dst, s0, sigma=3.0):
 
 
 def icp(src, dst, s0=0.1, iters=30):
-    """Georeferenziazione: ricerca globale FFT + ICP 'trimmed' sui 3 candidati migliori.
-    dst può contenere altre piste (es. l'ovale): il 20% peggiore delle corrispondenze viene ignorato."""
+    """Georeference the F1 outline: FFT coarse search, then trimmed ICP on the 3 best candidates.
+
+    `dst` may contain other tracks (e.g. an oval), so the worst 20% of correspondences are
+    ignored at every iteration. The scale is fixed to `s0` for the first half of the
+    iterations and estimated afterwards.
+
+    Args:
+        src: (N, 2) F1 outline.
+        dst: (M, 2) densified OSM raceway points in local metres.
+        s0: Initial scale (metres per F1 unit).
+        iters: ICP iterations per candidate.
+
+    Returns:
+        A tuple (err, s, R, t, m) for the best candidate, where err is the median distance in metres.
+    """
     best = None
     sub = src[:: max(1, len(src) // 300)]
     for _, R, t, m in coarse(src, dst, s0)[:3]:
@@ -102,27 +165,83 @@ def icp(src, dst, s0=0.1, iters=30):
 
 
 class Frame:
-    """Coordinate F1 <-> metri locali <-> lat/lon (proiezione equirettangolare attorno a lat0/lon0)."""
+    """Coordinate conversions: F1 units <-> local metres <-> lat/lon.
+
+    Uses an equirectangular projection around (lat0, lon0). The F1 -> metres transform is
+    mirrored (m), scaled (s), rotated (R) and translated (t); these are set after ICP.
+
+    Args:
+        lat0: Latitude of the projection origin.
+        lon0: Longitude of the projection origin.
+    """
 
     def __init__(self, lat0, lon0):
+        """Initialize the projection around (lat0, lon0).
+
+        Args:
+            lat0: Latitude of the projection origin.
+            lon0: Longitude of the projection origin.
+        """
         self.lat0, self.lon0 = lat0, lon0
         self.kx, self.ky = 111320 * math.cos(math.radians(lat0)), 110540
         self.s = self.R = self.t = self.m = None
 
     def ll2m(self, lat, lon):
+        """Convert lat/lon to local metres.
+
+        Args:
+            lat: Latitude(s).
+            lon: Longitude(s).
+
+        Returns:
+            Array of (x east, y north) metres.
+        """
         return np.stack([(np.asarray(lon) - self.lon0) * self.kx, (np.asarray(lat) - self.lat0) * self.ky], -1)
 
     def m2ll(self, p):
+        """Convert local metres to lat/lon.
+
+        Args:
+            p: Array of (x, y) metres.
+
+        Returns:
+            A tuple (lat, lon) of arrays.
+        """
         return p[..., 1] / self.ky + self.lat0, p[..., 0] / self.kx + self.lon0
 
     def f2m(self, f):
+        """Convert F1 coordinates to local metres (mirror, scale, rotate, translate).
+
+        Args:
+            f: Array of (x, y) F1 coordinates.
+
+        Returns:
+            Array of (x, y) metres.
+        """
         return self.s * (np.asarray(f, float) * self.m) @ self.R.T + self.t
 
     def m2f(self, p):
+        """Convert local metres to F1 coordinates (inverse of `f2m`).
+
+        Args:
+            p: Array of (x, y) metres.
+
+        Returns:
+            Array of (x, y) F1 coordinates.
+        """
         return ((np.asarray(p) - self.t) @ self.R / self.s) * self.m
 
 
 def densify(line, step=5.0):
+    """Resample a polyline so consecutive points are at most `step` apart.
+
+    Args:
+        line: (N, 2) polyline.
+        step: Maximum spacing, in the polyline's units.
+
+    Returns:
+        The densified (M, 2) polyline, including the original vertices.
+    """
     out = [line[0]]
     for a, b in zip(line[:-1], line[1:]):
         n = max(1, int(np.linalg.norm(b - a) // step))
@@ -132,6 +251,18 @@ def densify(line, step=5.0):
 
 # ---------- download ----------
 def get(url, **kw):
+    """HTTP GET with 3 attempts and linear backoff.
+
+    Args:
+        url: URL to fetch.
+        **kw: Extra arguments for httpx.get (e.g. params).
+
+    Returns:
+        The successful (HTTP 200) response.
+
+    Raises:
+        RuntimeError: If all attempts fail.
+    """
     for attempt in range(3):
         try:
             r = httpx.get(url, headers=UA, timeout=60, follow_redirects=True, **kw)
@@ -140,11 +271,25 @@ def get(url, **kw):
         except httpx.HTTPError:
             pass
         time.sleep(2 * (attempt + 1))
-    raise RuntimeError(f"download fallito: {url}")
+    raise RuntimeError(f"download failed: {url}")
 
 
 def overpass(query, cache: Path, name: str):
-    """I server Overpass pubblici vanno spesso in 504: più mirror, più giri, e cache su disco della risposta."""
+    """Run an Overpass QL query, caching the elements on disk.
+
+    Public Overpass servers often answer 504, so several mirrors are tried for up to 3 rounds.
+
+    Args:
+        query: Overpass QL body (without the `[out:json]` header).
+        cache: Session cache directory.
+        name: Cache file suffix (osm_<name>.json).
+
+    Returns:
+        The list of OSM elements.
+
+    Raises:
+        RuntimeError: If no mirror answers.
+    """
     f = cache / f"osm_{name}.json"
     if f.exists():
         return json.loads(f.read_text())
@@ -159,10 +304,23 @@ def overpass(query, cache: Path, name: str):
             except httpx.HTTPError as e:
                 print(f"overpass {url.split('/')[2]}: {e!r}", flush=True)
         time.sleep(15 * (round_ + 1))
-    raise RuntimeError("Overpass non raggiungibile")
+    raise RuntimeError("Overpass unreachable")
 
 
 def tiles(lat_s, lat_n, lon_w, lon_e, z):
+    """Compute the Web Mercator (slippy map) tiles covering a bounding box.
+
+    Args:
+        lat_s: South latitude.
+        lat_n: North latitude.
+        lon_w: West longitude.
+        lon_e: East longitude.
+        z: Zoom level.
+
+    Returns:
+        A tuple (tx, ty, xs, ys): functions mapping lon/lat to fractional tile coordinates,
+        and the ranges of tile x and y indices.
+    """
     n = 2 ** z
     tx = lambda lon: (lon + 180) / 360 * n
     ty = lambda lat: (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * n
@@ -170,12 +328,32 @@ def tiles(lat_s, lat_n, lon_w, lon_e, z):
 
 
 def terrarium(img):
+    """Decode a Terrarium elevation image: height = R*256 + G + B/256 - 32768.
+
+    Args:
+        img: PIL image of Terrarium tiles.
+
+    Returns:
+        A 2D float array of elevations in metres.
+    """
     a = np.asarray(img.convert("RGB"), float)
     return a[..., 0] * 256 + a[..., 1] + a[..., 2] / 256 - 32768
 
 
-# ---------- costruzione scena ----------
+# ---------- scene construction ----------
 def build(cache: Path):
+    """Build the full scene for the current session.
+
+    Georeferencing is best-effort: if it fails the scene still contains the circuit and the
+    UI uses its fallback rendering.
+
+    Args:
+        cache: Session cache directory.
+
+    Returns:
+        The scene dict: `circuit` (outline, corners, pit loss, lap length, race laps) and,
+        when available, `geo`.
+    """
     session = json.loads((DATA / SESSION / "session.json").read_text())
     key, year = session["circuit_key"], session["year"]
     cache.mkdir(parents=True, exist_ok=True)
@@ -186,18 +364,37 @@ def build(cache: Path):
                "outline": outline.round().astype(int).tolist(), "corners": corners,
                "pitLoss": {k: float(v) for k, v in mv["pitLoss"].items()}}
     seg = np.linalg.norm(np.diff(outline, axis=0), axis=1).sum()
-    circuit["lapMeters"] = round(seg * 0.1)  # stima, corretta dopo l'allineamento
+    circuit["lapMeters"] = round(seg * 0.1)  # estimate, refined after alignment
     scene = {"circuit": circuit}
     try:
         scene["geo"] = georef(session, outline, circuit, cache)
-    except Exception as e:  # senza geo la UI usa il fallback: la scena resta valida
-        print(f"geo non disponibile: {e!r}", flush=True)
-    # tolleranza 0.1 giri: il tracciato MultiViewer è ~1% più corto del reale (angoli tagliati dalla polilinea)
+    except Exception as e:
+        print(f"geo unavailable: {e!r}", flush=True)
+    # 0.1-lap tolerance: the MultiViewer polyline cuts corners and is ~1% shorter than the real track
     circuit["raceLaps"] = math.ceil(305_000 / circuit["lapMeters"] - 0.1)
     return scene
 
 
 def georef(session, outline, circuit, cache):
+    """Georeference the circuit and collect its surroundings in F1 coordinates.
+
+    Aligns the outline to OSM raceways, names corners from named OSM track segments, then
+    downloads buildings, woods, water, elevation and satellite imagery for a box around the
+    track. Updates `circuit["lapMeters"]` and corner names in place.
+
+    Args:
+        session: OpenF1 session metadata.
+        outline: (N, 2) MultiViewer outline in F1 coordinates.
+        circuit: Circuit dict, updated in place.
+        cache: Session cache directory.
+
+    Returns:
+        The `geo` dict: origin, scale, alignment error, east/north directions, terrain grid
+        with satellite UVs, buildings, woods, water and attribution.
+
+    Raises:
+        RuntimeError: If the alignment error exceeds 25 m or a download fails.
+    """
     place = get("https://nominatim.openstreetmap.org/search",
                 params={"q": f"{session['location']}, {session['country_name']}", "format": "json", "limit": 1}).json()[0]
     lat0, lon0 = float(place["lat"]), float(place["lon"])
@@ -206,12 +403,12 @@ def georef(session, outline, circuit, cache):
     lines = [(w.get("tags", {}).get("name"), fr.ll2m([g["lat"] for g in w["geometry"]], [g["lon"] for g in w["geometry"]])) for w in ways]
     dst = np.concatenate([densify(l, 2.0) for _, l in lines])
     err, fr.s, fr.R, fr.t, fr.m = icp(outline, dst)
-    print(f"allineamento: errore mediano {err:.1f} m, scala {fr.s:.4f} m/unità", flush=True)
+    print(f"alignment: median error {err:.1f} m, scale {fr.s:.4f} m/unit", flush=True)
     if err > 25:
-        raise RuntimeError(f"allineamento non affidabile ({err:.0f} m)")
+        raise RuntimeError(f"unreliable alignment ({err:.0f} m)")
     circuit["lapMeters"] = round(np.linalg.norm(np.diff(fr.f2m(outline), axis=0), axis=1).sum())
 
-    # nomi delle curve: tratti OSM con nome che stanno sul tracciato GP (non ovale ecc.)
+    # corner names: named OSM segments lying on the GP layout (not the oval, straights or pit lane)
     track_m = densify(fr.f2m(outline))
     straight = ("rettifilo di", "rettilineo", "straight", "pit lane", "corsia box")
     on_track = [(n, l) for n, l in lines if n and not any(w in n.lower() for w in straight) and np.median(nearest(l, track_m)[1]) < 15]
@@ -221,7 +418,7 @@ def georef(session, outline, circuit, cache):
         if best[0] < 60:
             c["name"] = best[1]
 
-    # riquadro di lavoro, in coordinate F1 (la griglia del terreno è allineata alla pista, non al nord)
+    # working box in F1 coordinates (the terrain grid is aligned to the track, not to north)
     f_lo, f_hi = outline.min(0) - MARGIN / fr.s, outline.max(0) + MARGIN / fr.s
     fx, fy = np.linspace(f_lo[0], f_hi[0], GRID), np.linspace(f_lo[1], f_hi[1], GRID)
     lat_c, lon_c = fr.m2ll(fr.f2m([[x, y] for x in (fx[0], fx[-1]) for y in (fy[0], fy[-1])]))
@@ -241,7 +438,7 @@ def georef(session, outline, circuit, cache):
         else:
             woods.append(to_f(w))
 
-    # griglia del terreno (coordinate F1) + UV sull'immagine satellitare
+    # terrain grid (F1 coordinates) + UVs on the satellite image
     gx, gy = np.meshgrid(fx, fy)
     glat, glon = fr.m2ll(fr.f2m(np.stack([gx.ravel(), gy.ravel()], -1)))
     heights = sample_tiles(lat_s, lat_n, lon_w, lon_e, glat, glon, 14,
@@ -251,7 +448,7 @@ def georef(session, outline, circuit, cache):
                               "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", None, cache)
     sat.thumbnail((4096, 4096))
     sat.convert("RGB").save(cache / "satellite.jpg", quality=85)
-    # direzioni geografiche nel sistema F1 (per il sole): inversa della sola rotazione/specchiatura
+    # geographic east/north in the F1 frame (for the sun): inverse of rotation + mirroring only
     east, north = ((np.array([[1.0, 0], [0, 1.0]]) @ fr.R) * fr.m).round(5).tolist()
     return {"lat": lat0, "lon": lon0, "scale": round(float(fr.s), 5), "alignError": round(err, 1), "east": east, "north": north,
             "terrain": {"minX": float(fx[0]), "maxX": float(fx[-1]), "minY": float(fy[0]), "maxY": float(fy[-1]),
@@ -260,6 +457,16 @@ def georef(session, outline, circuit, cache):
 
 
 def height(t):
+    """Estimate a building's height from its OSM tags.
+
+    Uses `height`, then `building:levels` x 3.2 m, then a default per building type.
+
+    Args:
+        t: OSM tags of the building.
+
+    Returns:
+        The height in metres.
+    """
     try:
         return float(str(t["height"]).split()[0])
     except (KeyError, ValueError):
@@ -271,6 +478,18 @@ def height(t):
 
 
 def tile(url, z, x, y, cache: Path):
+    """Load one map tile, downloading it into the cache on first use.
+
+    Args:
+        url: Tile URL template with {z}, {x}, {y} placeholders.
+        z: Zoom level.
+        x: Tile x index.
+        y: Tile y index.
+        cache: Session cache directory.
+
+    Returns:
+        The tile as an RGB PIL image.
+    """
     f = cache / "tiles" / f"{url.split('/')[2].split('.')[0]}_{z}_{x}_{y}"
     if not f.exists():
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -279,7 +498,25 @@ def tile(url, z, x, y, cache: Path):
 
 
 def sample_tiles(lat_s, lat_n, lon_w, lon_e, glat, glon, z, url, decode, cache: Path):
-    """Scarica (o legge dalla cache) le tile del riquadro, le cuce, e campiona/proietta i punti della griglia."""
+    """Stitch the tiles covering the box and sample or project the grid points onto them.
+
+    Args:
+        lat_s: South latitude.
+        lat_n: North latitude.
+        lon_w: West longitude.
+        lon_e: East longitude.
+        glat: Latitudes of the grid points.
+        glon: Longitudes of the grid points.
+        z: Zoom level.
+        url: Tile URL template.
+        decode: Function turning the mosaic into a value array (e.g. `terrarium`), or None
+            for imagery.
+        cache: Session cache directory.
+
+    Returns:
+        With `decode`: (values at the grid points, None, None). Without: (None, UVs, cropped
+        image), with UVs in 0..1 and v pointing up as in three.js.
+    """
     tx, ty, xs, ys = tiles(lat_s, lat_n, lon_w, lon_e, z)
     mosaic = Image.new("RGB", (256 * len(xs), 256 * len(ys)))
     for i, x in enumerate(xs):
@@ -290,45 +527,59 @@ def sample_tiles(lat_s, lat_n, lon_w, lon_e, glat, glon, z, url, decode, cache: 
     if decode:
         a = decode(mosaic)
         return a[np.clip(py.astype(int), 0, a.shape[0] - 1), np.clip(px.astype(int), 0, a.shape[1] - 1)], None, None
-    # ritaglia al riquadro e restituisce UV (0..1, v verso l'alto come in three.js)
     x0, x1, y0, y1 = px.min(), px.max(), py.min(), py.max()
     crop = mosaic.crop((int(x0), int(y0), int(math.ceil(x1)), int(math.ceil(y1))))
     uv = np.stack([(px - int(x0)) / crop.width, 1 - (py - int(y0)) / crop.height], -1)
     return None, uv, crop
 
 
-# ---------- servizio HTTP ----------
+# ---------- HTTP service ----------
 def worker():
+    """Build the scene in the background (Cache-Aside) and load it into `state`.
+
+    The scene is built only if scene.json is missing, written via a temporary file and an
+    atomic rename. Failures are stored in `state["error"]`.
+    """
     cache = DATA / SESSION
     f = cache / "scene.json"
     try:
-        if not f.exists():  # cache-aside: si scarica solo la prima volta
-            print("costruisco la scena…", flush=True)
+        if not f.exists():
+            print("building the scene…", flush=True)
             f.parent.mkdir(parents=True, exist_ok=True)
             tmp = f.with_suffix(".tmp")
             tmp.write_text(json.dumps(build(cache)))
             tmp.rename(f)
         state["scene"] = f.read_bytes()
-        print(f"scena pronta ({len(state['scene']) // 1024} KB)", flush=True)
+        print(f"scene ready ({len(state['scene']) // 1024} KB)", flush=True)
     except Exception as e:
         state["error"] = repr(e)
-        print(f"scena non disponibile: {e!r}", flush=True)
+        print(f"scene unavailable: {e!r}", flush=True)
 
 
 class Handler(BaseHTTPRequestHandler):
+    """HTTP handler serving the health check, the scene and the satellite image."""
+
     def do_GET(self):
+        """Serve /health, /scene.json (503 while building, 404 on failure) and /satellite.jpg."""
         cache = DATA / SESSION
         if self.path == "/health":
             return self.reply(200, b"ok", "text/plain")
         if self.path == "/scene.json":
             if state["scene"]:
                 return self.reply(200, state["scene"], "application/json")
-            return self.reply(503 if not state["error"] else 404, json.dumps({"error": state["error"] or "in costruzione"}).encode(), "application/json")
+            return self.reply(503 if not state["error"] else 404, json.dumps({"error": state["error"] or "building"}).encode(), "application/json")
         if self.path == "/satellite.jpg" and (cache / "satellite.jpg").exists():
             return self.reply(200, (cache / "satellite.jpg").read_bytes(), "image/jpeg")
         self.reply(404, b"not found", "text/plain")
 
     def reply(self, code, body, ctype):
+        """Send a complete response.
+
+        Args:
+            code: HTTP status code.
+            body: Response body bytes.
+            ctype: Content-Type header value.
+        """
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -336,11 +587,17 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def log_message(self, *a):
+        """Silence the default per-request logging."""
         pass
 
 
 def selftest():
-    # ICP: una pista sintetica ruotata/scalata/traslata + un "ovale" estraneo deve essere ritrovata
+    """Check ICP on a synthetic track with a distractor oval, and Terrarium decoding.
+
+    Raises:
+        AssertionError: If a check fails.
+    """
+    # a rotated/scaled/translated synthetic track plus an unrelated "oval" must be recovered
     t = np.linspace(0, 2 * np.pi, 300, endpoint=False)
     src = np.stack([3000 * np.cos(t) + 900 * np.cos(3 * t), 2000 * np.sin(t)], -1)
     R = rot(37)
@@ -348,7 +605,7 @@ def selftest():
     oval = np.stack([500 * np.cos(t), 150 * np.sin(t)], -1) + np.array([600, 200])
     err, s, R2, t2, m = icp(src, np.concatenate([densify(dst, 2.0), densify(oval, 2.0)]))
     assert err < 5 and abs(s - 0.1) < 0.002 and np.allclose(R2, R, atol=0.01), (err, s, R2)
-    # decodifica Terrarium: (128, 0, 0) = 0 m
+    # Terrarium: (128, 0, 0) = 0 m
     assert terrarium(Image.new("RGB", (1, 1), (128, 0, 0)))[0, 0] == 0
     print("selftest ok")
 
@@ -358,5 +615,5 @@ if __name__ == "__main__":
         selftest()
     else:
         threading.Thread(target=worker, daemon=True).start()
-        print("geo su :8000", flush=True)
+        print("geo on :8000", flush=True)
         ThreadingHTTPServer(("", 8000), Handler).serve_forever()

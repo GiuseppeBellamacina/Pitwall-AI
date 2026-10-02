@@ -1,6 +1,13 @@
+"""Prompts and rule-based Italian text for the commentator and the race engineer.
+
+Holds the LLM system prompts, the event priority used to pick what to narrate, the
+template commentary (used when the LLM is disabled or the circuit breaker is open), the
+race-control English -> Italian translation table and the offline race-engineer answers.
+All user-facing strings here are intentionally Italian.
+"""
 import re
 
-from tools import STATE, surname as name
+from tools import STATE, get_driver, standings_rows, strategy_alerts, surname as name
 
 COMMENTARY = """Sei il telecronista italiano di Formula 1 di PitWall AI: energico, competente, mai banale.
 Ti passo la classifica e gli ultimi eventi. Scrivi UNA telecronaca di massimo 2 frasi (40 parole) in italiano.
@@ -14,16 +21,39 @@ PRIORITY = {"race_control": 0, "overtake": 1, "battle": 2, "pit": 3, "fastest_la
 
 
 def ahead_of(pos):
-    """Pilota in posizione pos-1, dalla vista materializzata."""
-    from tools import STATE
+    """Find the driver directly ahead of a position.
+
+    Args:
+        pos: Position of the chasing driver (None is treated as 0).
+
+    Returns:
+        The driver number in position `pos - 1`, or None if unknown.
+    """
     return next((n for n, c in STATE["cars"].items() if c.get("pos") == (pos or 0) - 1), None)
 
 
 def lap_time(t):
+    """Format a lap time as m:ss.sss.
+
+    Args:
+        t: Lap time in seconds, or None.
+
+    Returns:
+        The formatted time, or "-" if missing.
+    """
     return f"{int(t // 60)}:{t % 60:06.3f}" if t else "-"
 
 
 def describe(e: dict) -> str:
+    """Describe one race event as a short Italian sentence fragment.
+
+    Args:
+        e: Event dict with a `type` field (overtake, pit, new_tyres, undercut_window,
+            tyres_dropping, fastest_lap, battle, race_control).
+
+    Returns:
+        The Italian description, or the raw type for unknown events.
+    """
     n = name(e.get("driver_number"))
     return {
         "overtake": lambda: f"{n} sale in P{e['to_pos']}",
@@ -38,12 +68,19 @@ def describe(e: dict) -> str:
 
 
 def _who(acr: str) -> str:
-    """Sigla (es. RIC) -> cognome, dalla vista materializzata."""
+    """Map a three-letter acronym to the driver's surname.
+
+    Args:
+        acr: Driver acronym (e.g. "RIC").
+
+    Returns:
+        The surname, or the acronym itself if the driver is unknown.
+    """
     d = next((d for d in STATE["drivers"].values() if d["name_acronym"] == acr), None)
     return d.get("last_name", acr) if d else acr
 
 
-# messaggi più frequenti della direzione gara (in inglese nei dati F1) -> italiano; il resto resta originale
+# Most frequent race control messages (English in F1 data) -> Italian; first match wins, others stay unchanged.
 RC_IT = [
     (r"(\d+) SECOND TIME PENALTY FOR CAR \d+ \((\w+)\)", lambda m: f"{m[1]} secondi di penalità a {_who(m[2])}"),
     (r"DRIVE THROUGH PENALTY FOR CAR \d+ \((\w+)\)", lambda m: f"drive through per {_who(m[1])}"),
@@ -56,7 +93,7 @@ RC_IT = [
     (r"VIRTUAL SAFETY CAR ENDING", lambda m: "finisce la virtual safety car"),
     (r"SAFETY CAR DEPLOYED", lambda m: "entra la safety car"),
     (r"SAFETY CAR IN THIS LAP", lambda m: "la safety car rientra in questo giro"),
-    (r"\bRED FLAG", lambda m: "bandiera rossa, gara sospesa"),  # \b: "CHEQUERED FLAG" contiene "RED FLAG"
+    (r"\bRED FLAG", lambda m: "bandiera rossa, gara sospesa"),  # \b: "CHEQUERED FLAG" contains "RED FLAG"
     (r"CHEQUERED FLAG", lambda m: "bandiera a scacchi"),
     (r"SESSION STARTED", lambda m: "semaforo verde, si parte"),
     (r"BLUE FLAG FOR CAR \d+ \((\w+)\)", lambda m: f"bandiera blu per {_who(m[1])}"),
@@ -66,6 +103,14 @@ RC_IT = [
 
 
 def race_control_it(message: str) -> str:
+    """Translate a race control message to Italian using the RC_IT table.
+
+    Args:
+        message: Original (English) race control message.
+
+    Returns:
+        The Italian translation of the first matching pattern, or the original message.
+    """
     for pattern, fmt in RC_IT:
         if m := re.search(pattern, message):
             return fmt(m)
@@ -73,20 +118,45 @@ def race_control_it(message: str) -> str:
 
 
 def template(events: list[dict]) -> str:
-    """Fallback senza LLM (circuit breaker aperto)."""
+    """Build the commentary line without the LLM (default mode and circuit-breaker fallback).
+
+    Args:
+        events: Events to narrate (non-empty).
+
+    Returns:
+        The descriptions joined by "; ", capitalized and terminated by a period.
+    """
     text = "; ".join(describe(e) for e in events)
     return text[0].upper() + text[1:] + "."
 
 
 def commentary_prompt(events: list[dict], standings: list[dict]) -> str:
+    """Build the user prompt for the LLM commentator.
+
+    Args:
+        events: Events to narrate.
+        standings: Ordered standings rows (only the top 10 are included).
+
+    Returns:
+        The prompt with the standings and the event list.
+    """
     top = "\n".join(f"P{r['pos']} {r['surname']} gap {r['gap_to_leader']} gomme {r['compound']} ({r['tyre_age']} giri)" for r in standings[:10])
     ev = "\n".join(f"- {describe(e)}" for e in events)
     return f"CLASSIFICA:\n{top}\n\nEVENTI:\n{ev}"
 
 
 def offline_answer(question: str) -> str:
-    """Race engineer senza LLM: riconosce piloti/parole chiave nella domanda e risponde coi dati dei tool."""
-    from tools import STATE, get_driver, standings_rows, strategy_alerts
+    """Answer a race-engineer question without the LLM (circuit-breaker fallback).
+
+    Recognizes driver numbers, acronyms and names in the question (up to 3 drivers), then
+    strategy keywords; otherwise returns the top 10 standings.
+
+    Args:
+        question: The user's question.
+
+    Returns:
+        An Italian answer built from the tool data.
+    """
     words = set(re.findall(r"\w+", question.lower()))
     found = [n for n, d in STATE["drivers"].items()
              if words & {str(n), d["name_acronym"].lower(), d.get("last_name", "").lower(), d.get("first_name", "").lower()}]

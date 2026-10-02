@@ -1,6 +1,11 @@
 import type { Driver, Loc } from "./live";
 
-/** Circuito disegnato dalle coordinate x/y di OpenF1 (y invertita: in SVG cresce verso il basso). */
+/**
+ * 2D SVG map of the circuit and cars from OpenF1 x/y coordinates (y is negated: SVG y grows downward).
+ * @param track circuit trace; car positions are used when it is still empty
+ * @param locations latest position per driver
+ * @param selected highlighted driver, or null
+ */
 export default function TrackMap({ track, locations, drivers, selected }: {
   track: number[][]; locations: Record<number, Loc>; drivers: Record<number, Driver>; selected: number | null;
 }) {

@@ -4,6 +4,6 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev
 COPY *.py ./
-# scarica il connettore Kafka in build (niente download a runtime)
+# fetch the Kafka connector at build time (no download at runtime)
 RUN uv run python -c "from job import spark_session; spark_session().stop()"
 CMD ["uv", "run", "--no-sync", "python", "job.py"]

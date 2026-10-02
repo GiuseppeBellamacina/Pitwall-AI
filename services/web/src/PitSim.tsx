@@ -6,7 +6,12 @@ type Props = {
   pitLoss: number; mode: "sc" | "vsc" | null;
 };
 
-/** "Box ora?": stima del rientro se il pilota seguito si fermasse in questo giro. */
+/**
+ * "Pit now?" panel: estimated rejoin position if the selected driver stopped this lap.
+ * @param driver selected driver number
+ * @param pitLoss current pit-lane time loss (s)
+ * @param mode active neutralization, shown in the note
+ */
 export default function PitSim({ driver, insights, drivers, pitLoss, mode }: Props) {
   const s = pitSim(insights, driver, pitLoss);
   const name = (n?: number) => (n != null ? drivers[n]?.name_acronym ?? `#${n}` : "");
