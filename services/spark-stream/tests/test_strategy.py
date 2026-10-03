@@ -1,0 +1,25 @@
+"""Logic checks for strategy.py. Run: uv run --group test pytest"""
+import json
+from strategy import *
+
+
+def test_step():
+    s = {}
+    rows = [{"type": "stint", "driver_number": 16, "date": "t00", "compound": "MEDIUM", "lap_start": 1, "stint_number": 1, "tyre_age_at_start": 0},
+            {"type": "position", "driver_number": 16, "date": "t01", "position": 4}]
+    rows += [{"type": "lap", "driver_number": 16, "date": f"t{i + 10}", "lap_number": i, "lap_duration": 82 + 0.2 * i} for i in range(1, 16)]
+    rows += [{"type": "position", "driver_number": 16, "date": "t30", "position": 3},
+             {"type": "interval", "driver_number": 16, "date": "t31", "interval": 1.5, "gap_to_leader": 4.0}]
+    s, out = step(s, rows)
+    kinds = [json.loads(v)["type"] for t, _, v in out if t == "f1.events"]
+    assert kinds == ["tyres_dropping", "overtake", "undercut_window"], kinds
+    assert s["deg"] == 0.2 and tyre_age(s) == 15 and s["pos"] == 3, s
+    ins = json.loads(out[-1][2])
+    assert ins["pit_prob"] < 0.2 and ins["undercut"] is True, ins
+    s, out = step(s, [{"type": "interval", "driver_number": 16, "date": "t40", "interval": 1.2, "gap_to_leader": 3.0}])
+    assert [t for t, _, _ in out] == ["f1.insights"], out  # no duplicate events
+    s, out = step(s, [{"type": "interval", "driver_number": 16, "date": "t50", "interval": 0.8, "gap_to_leader": 2.6}])
+    assert [json.loads(v)["type"] for t, _, v in out if t == "f1.events"] == ["battle"], out
+    s, out = step(s, [{"type": "interval", "driver_number": 16, "date": "t51", "interval": 0.7, "gap_to_leader": 2.5}])
+    assert [t for t, _, _ in out] == ["f1.insights"], out  # ongoing battle: no new event
+    assert degradation([(5, 80.0), (5, 80.2), (5, 80.1), (5, 80.3)]) is None  # constant tyre age: no slope, no crash

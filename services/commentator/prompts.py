@@ -44,6 +44,13 @@ def lap_time(t):
     return f"{int(t // 60)}:{t % 60:06.3f}" if t else "-"
 
 
+def pit_lane(seconds) -> str:
+    """Pit lane time as a phrase: seconds for a normal stop, minutes for a long one (red flag: cars wait in the pit lane)."""
+    if not seconds:
+        return ""
+    return f", {seconds:.1f}s in pit lane" if seconds < 120 else f", fermo in pit lane da {round(seconds / 60)} minuti"
+
+
 def describe(e: dict) -> str:
     """Describe one race event as a short Italian sentence fragment.
 
@@ -57,7 +64,7 @@ def describe(e: dict) -> str:
     n = name(e.get("driver_number"))
     return {
         "overtake": lambda: f"{n} sale in P{e['to_pos']}",
-        "pit": lambda: f"{n} ai box al giro {e['lap']}" + (f", {e['lane_duration']:.1f}s in pit lane" if e.get("lane_duration") else ""),
+        "pit": lambda: f"{n} ai box al giro {e['lap']}" + pit_lane(e.get("lane_duration")),
         "new_tyres": lambda: f"{n} riparte con gomme {e['compound']}",
         "undercut_window": lambda: f"{n} a {e['interval']:.1f}s dall'auto davanti con gomme di {e['tyre_age']} giri: finestra di undercut",
         "tyres_dropping": lambda: f"gomme di {n} in calo, +{e['deg']:.2f}s al giro dopo {e['tyre_age']} giri",

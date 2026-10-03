@@ -31,12 +31,13 @@ services:
   engineer:
     depends_on: { ollama-pull: { condition: service_completed_successfully } }
 
-  tts:  # Chatterbox voice on GPU (tone: TTS_EXAGGERATION in .env, 0.3 flat to 0.9 emphatic, default 0.6)
+  tts:  # Chatterbox voice on GPU (tone: TTS_EXAGGERATION in .env, 0.3 flat to 0.9 emphatic, default 0.7)
     <<: *gpu
     image: pitwall-tts:gpu
     build: { context: services/tts, args: { ENGINE: chatterbox } }
     volumes:
       - ./voices:/voices                   # optional: voices/telecronista.wav = ~10 s reference voice to clone
       - hf-cache:/root/.cache/huggingface  # model weights, downloaded once
+      - pkuseg:/root/.pkuseg               # tokenizer model Chatterbox fetches from GitHub at every start otherwise
 
-volumes: { ollama: {}, hf-cache: {} }
+volumes: { ollama: {}, hf-cache: {}, pkuseg: {} }

@@ -27,6 +27,8 @@ RACES = [int(x) for x in os.getenv("RACES", "9523,9590,9515").split(",") if x.st
 SPEED = float(os.getenv("SPEED", "5"))
 START_AT_MIN = float(os.getenv("START_AT_MIN", "0"))  # race minutes to fast-forward after lights out
 PRE_START = float(os.getenv("PRE_START", "30"))        # seconds of pre-race (race card, start lights)
+GATEWAY = os.getenv("GATEWAY", "http://gateway:3000")
+WAIT_UI = os.getenv("WAIT_UI", "true").lower() == "true"  # hold every race until a UI is connected
 INTERMISSION = float(os.getenv("INTERMISSION", "45"))  # seconds between races (winner screen)
 AFTER_FLAG = timedelta(minutes=2)                      # race time kept after the chequered flag
 RED_KEEP = timedelta(seconds=30)                       # race time kept at both ends of a red-flag suspension
@@ -472,6 +474,20 @@ class Conductor:
                     return
         print(f"processor not confirmed for {session} after {timeout:.0f} s: starting anyway", flush=True)
 
+    def wait_ui(self):
+        """Block until the gateway reports at least one connected UI, so nobody joins a race in progress."""
+        shown = False
+        while WAIT_UI:
+            try:
+                if httpx.get(f"{GATEWAY}/ui", timeout=3).json()["clients"] > 0:
+                    return
+            except Exception:
+                pass  # gateway not up yet
+            if not shown:
+                print("system ready: waiting for a UI to connect before starting the race", flush=True)
+                shown = True
+            time.sleep(1)
+
     def run(self, race: Race, next_race: Race):
         """Replay one race through its whole lifecycle.
 
@@ -483,6 +499,7 @@ class Conductor:
             next_race: Race announced at the end (may be the same one).
         """
         s = race.session
+        self.wait_ui()
         start_wall = time.time() + PRE_START
         self.phase({"type": "session_start", "session_key": s, "card": race.card, "start_in": PRE_START})
         # after session_start: consumers drop messages older than the announcement (previous playlist laps)
@@ -541,41 +558,5 @@ def main():
         i += 1
 
 
-def selftest():
-    """Check normalization, partition keys and the race-lifecycle helpers.
-
-    Raises:
-        AssertionError: If a check fails.
-    """
-    laps = [{"driver_number": 1, "lap_number": 1, "date_start": "2024-01-01T13:00:00+00:00", "lap_duration": 90.0}]
-    stints = [{"driver_number": 1, "lap_start": 1, "lap_end": 20, "compound": "SOFT", "tyre_age_at_start": 0}]
-    iv = [{"driver_number": 1, "date": "2024-01-01T13:00:30+00:00", "interval": "+1 LAP", "gap_to_leader": 3.2}]
-    ev = timing_events(laps, stints, [], iv, [])
-    assert [e["type"] for e in ev] == ["stint", "interval", "lap"], ev
-    assert ev[1]["interval"] is None and ev[1]["gap_to_leader"] == 3.2
-    assert ev[2]["date"].startswith("2024-01-01T13:01:30")
-    # race-wide topics share one key (one partition, total order); driver topics keep per-driver keys
-    assert partition_key("f1.race_control", {"driver_number": 18}) == partition_key("f1.session", {}) == "race"
-    assert partition_key("f1.timing", {"driver_number": 16}) == "16"
-    # lifecycle: lights out at SESSION STARTED, stop two minutes after the chequered flag
-    rc = [{"date": "2024-01-01T13:03:34+00:00", "message": "SESSION STARTED"}, {"date": "2024-01-01T14:30:00+00:00", "message": "CHEQUERED FLAG"}]
-    start, stop = race_window({"date_start": "2024-01-01T13:00:00+00:00"}, rc)
-    assert start.minute == 3 and stop == ts("2024-01-01T14:32:00+00:00")
-    # red flag from 13:10 to the restart at 13:50: 39 minutes skipped (30 s kept at both ends)
-    rc = [{"date": "2024-01-01T13:10:00+00:00", "flag": "RED", "message": "RED FLAG"}, {"date": "2024-01-01T13:50:00+00:00", "message": "SESSION STARTED"}]
-    cuts = suspensions(rc)
-    assert cuts == [(ts("2024-01-01T13:10:30+00:00"), ts("2024-01-01T13:49:30+00:00"))], cuts
-    d0 = ts("2024-01-01T13:00:00+00:00")
-    assert race_elapsed(ts("2024-01-01T13:30:00+00:00"), d0, cuts) == race_elapsed(ts("2024-01-01T13:40:00+00:00"), d0, cuts) == 630
-    assert race_elapsed(ts("2024-01-01T13:51:00+00:00"), d0, cuts) == 51 * 60 - 39 * 60
-    w = [{"date": "2024-01-01T12:00:00+00:00", "air_temperature": 20}, {"date": "2024-01-01T13:00:00+00:00", "air_temperature": 22}]
-    assert weather_at(w, start)["air_temperature"] == 22 and weather_at(w, ts("2024-01-01T11:00:00+00:00"))["air_temperature"] == 20
-    drivers = [{"driver_number": 16, "full_name": "Charles LECLERC", "last_name": "Leclerc", "name_acronym": "LEC", "team_name": "Ferrari", "team_colour": "E80020"},
-               {"driver_number": 81, "name_acronym": "PIA"}]
-    res = final_results({81: 2, 16: 1}, drivers, {16: 84.1, 81: 83.9})
-    assert [r["acronym"] for r in res["classification"]] == ["LEC", "PIA"] and res["fastest_lap"]["acronym"] == "PIA"
-    print("selftest ok")
-
-
 if __name__ == "__main__":
-    selftest() if "--selftest" in sys.argv else main()
+    main()

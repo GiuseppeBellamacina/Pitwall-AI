@@ -193,7 +193,7 @@ The first start is slow because:
 | `MODEL` | `qwen3:4b-instruct` | For 4 GB of VRAM. With more VRAM use `qwen3:8b`. Avoid "thinking" models. |
 | `COMMENTARY_EVERY` | `8` | Minimum seconds between two commentary lines. |
 | `COMMENTARY_LLM` | `false` | `true` lets the LLM rephrase the commentary (requires `-GPU`). |
-| `TTS_EXAGGERATION` | `0.6` | Chatterbox voice tone (`-GPU` only): 0.3 flat, 0.9 emphatic. |
+| `TTS_EXAGGERATION` | `0.7` | Chatterbox voice tone (`-GPU` only): 0.3 flat, 0.9 emphatic. |
 | `UI_BIND` / `UI_PORT` | `0.0.0.0` / `3000` | Where the UI listens: the only port clients need. |
 | `ADMIN_BIND` | `127.0.0.1` | Kafka UI, Kibana, Elasticsearch: server-only by default; `0.0.0.0` on a trusted LAN. |
 | `BASIC_AUTH` | (unset) | `user:password` to protect the UI (HTTP and WebSocket) when it is reachable from the internet. |
@@ -226,12 +226,12 @@ docker compose up -d
 ## Development
 
 ```bash
-# logic self-checks (no Docker)
-cd services/replayer    && uv run python main.py --selftest
-cd services/commentator && uv run python main.py --selftest
-cd services/spark-stream && uv run python strategy.py
-cd services/geo         && uv run python main.py --selftest   # ICP on a synthetic track
-cd services/tts         && uv run python main.py --selftest
+# logic tests (no Docker; pytest lives in the uv "test" group)
+cd services/replayer && uv run --group test pytest
+cd services/commentator && uv run --group test pytest
+cd services/spark-stream && uv run --group test pytest
+cd services/geo && uv run --group test pytest   # ICP on a synthetic track
+cd services/tts && uv run --group test pytest
 cd services/web         && bun test                           # strategy, sun, race card
 cd services/gateway     && bun test                           # ghost lap
 

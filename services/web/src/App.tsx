@@ -11,6 +11,7 @@ import { useLive, useScene } from "./live";
 import type { CamMode, Quality } from "./Track3D";
 import { battles, neutralization, redFlag } from "./strategy";
 
+const VOICE_RATE = 1.15; // commentary playback speed (1 = as synthesized)
 const Track3D = lazy(() => import("./Track3D")); // three.js is loaded only when the 3D view is used
 /** Light graphics by default on modest clients (few cores or little memory): all heavy work stays on the server. */
 const autoQuality = (): Quality =>
@@ -51,6 +52,7 @@ export default function App() {
     if (!voice || !s.audio) return;
     player.current?.pause();
     const a = (player.current = new Audio(s.audio.url));
+    a.playbackRate = VOICE_RATE; // pitch is preserved by default: the synthesized voice is a bit slow for live commentary
     const text = s.audio.text;
     a.onplay = () => setSpoken(text);
     a.onended = a.onerror = () => setSpoken((t) => (t === text ? null : t));

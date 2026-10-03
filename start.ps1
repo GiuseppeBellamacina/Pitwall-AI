@@ -31,12 +31,35 @@ if ($LASTEXITCODE -ne 0) { throw "docker compose up failed" }
 $port = 3000  # UI_PORT is optional in .env
 $m = Select-String -Path .env -Pattern '^UI_PORT=(\d+)' | Select-Object -First 1
 if ($m) { $port = $m.Matches[0].Groups[1].Value }
+$races = ((Select-String -Path .env -Pattern '^RACES=(.+)' | Select-Object -First 1).Matches[0].Groups[1].Value) -split ','
 
-Write-Host "Waiting for the gateway..." -NoNewline
-for ($i = 0; $i -lt 120; $i++) {
-    try { Invoke-WebRequest "http://localhost:$port/health" -UseBasicParsing -TimeoutSec 2 | Out-Null; break } catch { Write-Host "." -NoNewline; Start-Sleep 2 }
+# Everything must be operational BEFORE the UI is opened. The replayer itself holds each race until a UI connects (WAIT_UI).
+function Wait-Until($what, [scriptblock]$test, $timeoutMin = 30) {
+    Write-Host "Waiting for $what" -NoNewline
+    $deadline = (Get-Date).AddMinutes($timeoutMin)
+    while (-not (& $test)) {
+        if ((Get-Date) -gt $deadline) { throw "Timeout waiting for $what" }
+        Write-Host "." -NoNewline; Start-Sleep 5
+    }
+    Write-Host " ok" -ForegroundColor Green
 }
-Write-Host ""
+function Http-Ok($url) { try { (Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200 } catch { $false } }
+function Svc($json) { docker compose @files ps -a --format json | ForEach-Object { $_ | ConvertFrom-Json } }
+
+Wait-Until "containers (healthy / init jobs completed)" {
+    $bad = Svc | Where-Object {
+        if ($_.Service -match '-(init|setup|pull)$') { $_.State -ne 'exited' -or $_.ExitCode -ne 0 }
+        else { $_.State -ne 'running' -or ($_.Health -and $_.Health -ne 'healthy') }
+    }
+    -not $bad
+}
+Wait-Until "gateway" { Http-Ok "http://localhost:$port/health" } 5
+Wait-Until "voice engine (tts)" { [bool](docker compose @files logs tts 2>$null | Select-String "tts ready") }
+foreach ($r in $races) { Wait-Until "3D scene of race $r" { Http-Ok "http://localhost:$port/api/scene?session=$r" } 30 }
+if ($GPU) {
+    $wav = @("voices\telecronista.wav") + @(Get-ChildItem voices -Filter *.wav -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    Write-Host "Voice: $(if ($wav) { "cloning $(Split-Path $wav -Leaf)" } else { 'built-in (put a .wav in voices\ to clone yours)' })" -ForegroundColor Cyan
+}
 docker compose @files ps --format "table {{.Service}}\t{{.Status}}"
 
 Write-Host ""
@@ -46,4 +69,5 @@ if (-not $Lite) {
     Write-Host "Kafka UI   http://localhost:8080   (server-only unless ADMIN_BIND is set)"
     Write-Host "Kibana     http://localhost:5601"
 }
-Write-Host "If the race has already finished, replay it with .\replay.ps1"
+Write-Host "ALL SYSTEMS READY. The race starts only once a browser is on the UI (WAIT_UI)." -ForegroundColor Green
+Start-Process "http://localhost:$port"

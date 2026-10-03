@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { Driver, Insight, Loc, Scene } from "./live";
-import { at, CAR_SCALE, ground, nearestIndex, TYRE_COLOR, loadBuildings, makeBoards, makeCar, makeGantry, makeKerbs, makeRain, makeStands, makeTerrain, makeTrack, makeTrees, makeWater, type Ground } from "./scene3d";
+import { at, CAR_SCALE, ground, nearestIndex, TYRE_COLOR, loadBuildings, makeBarriers, makeBoards, makeCar, makeLamps, makeGantry, makeKerbs, makeRain, makeStands, makeTerrain, makeTrack, makeTrees, makeWater, type Ground } from "./scene3d";
 import type { Battle } from "./strategy";
 import { sunPosition } from "./sun";
 
@@ -42,7 +42,7 @@ export default function Track3D(props: Props) {
   const box = useRef<HTMLDivElement>(null);
   const data = useRef(props);
   data.current = props;
-  const world = useRef<{ scene: THREE.Scene; camera: THREE.PerspectiveCamera; controls: OrbitControls; env?: THREE.Group; g: Ground; built: string }>(undefined);
+  const world = useRef<{ scene: THREE.Scene; camera: THREE.PerspectiveCamera; controls: OrbitControls; env?: THREE.Group; g: Ground; built: string; lamp?: THREE.MeshStandardMaterial }>(undefined);
 
   useEffect(() => {
     const el = box.current!;
@@ -229,6 +229,7 @@ export default function Track3D(props: Props) {
         sun.intensity = el > 0 ? 0.6 + 1.8 * day * (p.weather?.rainfall ? 0.4 : 1) : 0;
         hemi.intensity = 0.25 + 0.95 * day;
         rain.visible = !!p.weather?.rainfall;
+        if (world.current!.lamp) world.current!.lamp.emissiveIntensity = 2.5 * (1 - day); // lamps come on at dusk
       }
       sun.target.position.copy(controls.target);
       sun.position.copy(controls.target).addScaledVector(sunDir, 1200);
@@ -267,13 +268,19 @@ export default function Track3D(props: Props) {
       outline = sc.circuit.outline;
       if (sc.geo) {
         const low = props.quality === "low";
-        env.add(makeTerrain(sc, g, low ? sc.geo.satelliteLow : sc.geo.satellite), loadBuildings(sc.geo.buildingsUrl),
-          makeTrees(sc, g, low ? 2500 : Infinity), makeWater(sc, g));
+        env.add(makeTerrain(sc, g, low ? sc.geo.satelliteLow : sc.geo.satellite, low ? 192 : 384), loadBuildings(sc.geo.buildingsUrl),
+          makeTrees(sc, g, low ? 2500 : Infinity, !low), makeWater(sc, g));
       }
-      env.add(makeTrack(outline, g), makeKerbs(sc, g), makeGantry(sc, g), makeStands(sc, g), makeBoards(sc, g));
+      env.add(makeTrack(outline, g, props.quality === "high"), makeKerbs(sc, g), makeGantry(sc, g), makeStands(sc, g), makeBoards(sc, g));
+      w.lamp = undefined;
+      if (props.quality === "high") { // detail that only pays off with a real GPU: guard rails and night-glowing light poles
+        const lamps = makeLamps(outline, g);
+        w.lamp = lamps.userData.lamp;
+        env.add(makeBarriers(outline, g), lamps);
+      }
     } else {
       outline = props.track.filter((_, i) => i % 3 === 0);
-      env.add(makeTrack(outline, g));
+      env.add(makeTrack(outline, g, props.quality === "high"));
     }
     if (!sc?.geo) { // no satellite data: plain lawn under the track
       const lawn = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000), new THREE.MeshStandardMaterial({ color: "#3d4a36" }));

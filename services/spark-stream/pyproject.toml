@@ -3,3 +3,10 @@ name = "spark-stream"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = ["pyspark>=4.0,<4.1", "pandas>=2.2", "pyarrow>=16", "confluent-kafka>=2.5"]
+
+[dependency-groups]
+test = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

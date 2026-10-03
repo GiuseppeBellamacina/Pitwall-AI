@@ -113,11 +113,14 @@ function apply(topic: string, v: any, view: View, current: boolean) {
   return current;
 }
 
+const uiClients = new Set<unknown>(); // open WebSockets: the replayer holds the race until one UI is on screen
+
 const server = Bun.serve({
   port: 3000,
   async fetch(req, srv) {
     const url = new URL(req.url);
     if (url.pathname === "/health") return Response.json({ ok: true }); // container healthcheck: never behind auth
+    if (url.pathname === "/ui") return Response.json({ clients: uiClients.size }); // polled by the replayer (race gate), internal network only
     if (!authorized(req)) return new Response("Autenticazione richiesta", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="PitWall"' } });
     if (url.pathname === "/ws") return srv.upgrade(req) ? undefined : new Response("upgrade failed", { status: 400 });
     if (url.pathname === "/api/ask" && req.method === "POST") return ask((await req.json()).question);
@@ -133,7 +136,8 @@ const server = Bun.serve({
   },
   websocket: {
     perMessageDeflate: true, // JSON batches compress well: less bandwidth when the UI is remote
-    open(ws) { ws.subscribe("live"); ws.send(JSON.stringify({ topic: "snapshot", data: snapshot() })); },
+    open(ws) { uiClients.add(ws); ws.subscribe("live"); ws.send(JSON.stringify({ topic: "snapshot", data: snapshot() })); },
+    close(ws) { uiClients.delete(ws); },
     message() {},
   },
 });

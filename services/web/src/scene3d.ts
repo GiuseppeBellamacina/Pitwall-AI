@@ -11,8 +11,11 @@ const TRACK_W = 12;  // track width in meters
 export type Ground = { S: number; height: (x: number, y: number) => number };
 
 /**
- * Builds the ground model: terrain height (m, already exaggerated) at an F1 point by bilinear
- * interpolation on the `geo` grid; flat when there is no terrain.
+ * Builds the ground model: terrain height (m, already exaggerated) at an F1 point by triangle
+ * interpolation on the `geo` grid; flat when there is no terrain. Around the track the height is blended
+ * toward the (smoothed) height profile of the road: the terrain data is coarse (~25 m cells), so without
+ * this a road on a hillside would tilt across its width and cut into the slope. The road itself is level
+ * across; its embankments fade into the real terrain over ~25 m.
  * @param scene circuit scene, or null
  * @returns scale and height sampler
  */
@@ -21,14 +24,51 @@ export function ground(scene: Scene | null): Ground {
   const t = scene?.geo?.terrain;
   const elev = scene?.geo?.elev ?? 2; // height exaggeration decided by the server (same value used for buildings.glb)
   if (!t) return { S, height: () => 0 };
+  const base = (x: number, y: number) => {
+    const fx = Math.min(Math.max((x - t.minX) / (t.maxX - t.minX), 0), 1) * (t.cols - 1);
+    const fy = Math.min(Math.max((y - t.minY) / (t.maxY - t.minY), 0), 1) * (t.rows - 1);
+    const i = Math.min(Math.floor(fx), t.cols - 2), j = Math.min(Math.floor(fy), t.rows - 2);
+    const u = fx - i, v = fy - j, h = (a: number, b: number) => t.heights[b * t.cols + a];
+    // the terrain mesh splits each cell into triangles (k,k+1,k+cols) and (k+1,k+cols+1,k+cols): interpolate on those
+    // (same as geo's height_at), so the track and the cars sit ON the rendered surface, not under it on slopes
+    const h00 = h(i, j), h10 = h(i + 1, j), h01 = h(i, j + 1), h11 = h(i + 1, j + 1);
+    return (u + v <= 1 ? h00 + u * (h10 - h00) + v * (h01 - h00) : h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11)) * elev;
+  };
+  const o = scene!.circuit.outline, n = o.length;
+  if (n < 3) return { S, height: base };
+  // road profile: terrain height under the centre line, smoothed over +-6 points (~30 m)
+  const raw = o.map(([x, y]) => base(x, y));
+  const road = raw.map((_, i) => { let s = 0; for (let d = -6; d <= 6; d++) s += raw[(i + d + n) % n]; return s / 13; });
+  const CELL = 40 / S; // spatial buckets of 40 m, in F1 units
+  const buckets = new Map<string, number[]>();
+  o.forEach(([x, y], i) => {
+    const key = `${Math.floor(x / CELL)},${Math.floor(y / CELL)}`;
+    (buckets.get(key) ?? buckets.set(key, []).get(key)!).push(i);
+  });
+  const CORE = (TRACK_W / 2 + 3) / S, FADE = 25 / S; // F1 units: fully flat out to CORE, then blended out to CORE + FADE
   return {
     S,
     height(x, y) {
-      const fx = Math.min(Math.max((x - t.minX) / (t.maxX - t.minX), 0), 1) * (t.cols - 1);
-      const fy = Math.min(Math.max((y - t.minY) / (t.maxY - t.minY), 0), 1) * (t.rows - 1);
-      const i = Math.min(Math.floor(fx), t.cols - 2), j = Math.min(Math.floor(fy), t.rows - 2);
-      const u = fx - i, v = fy - j, h = (a: number, b: number) => t.heights[b * t.cols + a];
-      return ((h(i, j) * (1 - u) + h(i + 1, j) * u) * (1 - v) + (h(i, j + 1) * (1 - u) + h(i + 1, j + 1) * u) * v) * elev;
+      const cx = Math.floor(x / CELL), cy = Math.floor(y / CELL);
+      let k = -1, bd = Infinity;
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++)
+        for (const i of buckets.get(`${cx + dx},${cy + dy}`) ?? []) {
+          const d = (o[i][0] - x) ** 2 + (o[i][1] - y) ** 2;
+          if (d < bd) { bd = d; k = i; }
+        }
+      const ground = base(x, y);
+      if (k < 0) return ground;
+      // distance to, and height at, the nearest point of the polyline (projection on the two segments around k)
+      let dist = Math.sqrt(bd), hr = road[k];
+      for (const j of [(k + 1) % n, (k - 1 + n) % n]) {
+        const ax = o[k][0], ay = o[k][1], ex = o[j][0] - ax, ey = o[j][1] - ay, len2 = ex * ex + ey * ey;
+        if (len2 < 1e-9) continue;
+        const f = Math.min(Math.max(((x - ax) * ex + (y - ay) * ey) / len2, 0), 1);
+        const d = Math.hypot(x - (ax + f * ex), y - (ay + f * ey));
+        if (d < dist) { dist = d; hr = road[k] + f * (road[j] - road[k]); }
+      }
+      const w = dist <= CORE ? 1 : dist >= CORE + FADE ? 0 : (1 - (dist - CORE) / FADE) ** 2 * (3 - 2 * (1 - (dist - CORE) / FADE));
+      return ground + (hr - ground) * w;
     },
   };
 }
@@ -41,22 +81,31 @@ export const at = (g: Ground, x: number, y: number, lift = 0) => new THREE.Vecto
  * @param satellite texture URL (full or low resolution, depending on the graphics quality)
  * @returns a shadow-receiving mesh; the texture is applied once loaded
  */
-export function makeTerrain(scene: Scene, g: Ground, satellite?: string) {
+export function makeTerrain(scene: Scene, g: Ground, satellite?: string, res = 320) {
   const t = scene.geo!.terrain;
-  const pos: number[] = [], idx: number[] = [];
-  for (let j = 0; j < t.rows; j++)
-    for (let i = 0; i < t.cols; i++) {
-      const x = t.minX + ((t.maxX - t.minX) * i) / (t.cols - 1), y = t.minY + ((t.maxY - t.minY) * j) / (t.rows - 1);
+  // finer than the server grid (96x96, ~25 m cells) so the road corridor carved by `ground()` is resolved;
+  // UVs are interpolated from the server ones (the satellite mapping is smooth over the area)
+  const pos: number[] = [], uvs: number[] = [], idx: number[] = [];
+  const uvAt = (fx: number, fy: number, c: number) => {
+    const i = Math.min(Math.floor(fx), t.cols - 2), j = Math.min(Math.floor(fy), t.rows - 2), u = fx - i, v = fy - j;
+    const q = (a: number, b: number) => t.uvs[2 * (b * t.cols + a) + c];
+    return (q(i, j) * (1 - u) + q(i + 1, j) * u) * (1 - v) + (q(i, j + 1) * (1 - u) + q(i + 1, j + 1) * u) * v;
+  };
+  for (let j = 0; j < res; j++)
+    for (let i = 0; i < res; i++) {
+      const x = t.minX + ((t.maxX - t.minX) * i) / (res - 1), y = t.minY + ((t.maxY - t.minY) * j) / (res - 1);
       const p = at(g, x, y, -0.3);
       pos.push(p.x, p.y, p.z);
-      if (i < t.cols - 1 && j < t.rows - 1) {
-        const k = j * t.cols + i;
-        idx.push(k, k + 1, k + t.cols, k + 1, k + t.cols + 1, k + t.cols); // counter-clockwise seen from above: normals point up
+      const fx = (i / (res - 1)) * (t.cols - 1), fy = (j / (res - 1)) * (t.rows - 1);
+      uvs.push(uvAt(fx, fy, 0), uvAt(fx, fy, 1));
+      if (i < res - 1 && j < res - 1) {
+        const k = j * res + i;
+        idx.push(k, k + 1, k + res, k + 1, k + res + 1, k + res); // counter-clockwise seen from above: normals point up
       }
     }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute("uv", new THREE.Float32BufferAttribute(t.uvs, 2));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(idx);
   geo.computeVertexNormals();
   const mat = new THREE.MeshStandardMaterial({ color: "#8a9a7a", roughness: 1 });
@@ -74,36 +123,132 @@ export function makeTerrain(scene: Scene, g: Ground, satellite?: string) {
   return mesh;
 }
 
+/** Seamless noise texture: speckled asphalt (or any grain over a base color), `size` px square. */
+function grainTexture(size: number, base: string, grain: number, seed = 1) {
+  const c = document.createElement("canvas");
+  c.width = c.height = size;
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = base;
+  ctx.fillRect(0, 0, size, size);
+  let r = seed;
+  const rnd = () => ((r = (r * 1664525 + 1013904223) >>> 0) / 4294967296);
+  for (let i = 0; i < size * size * 0.5; i++) {
+    const v = Math.floor(rnd() * 255);
+    ctx.fillStyle = `rgba(${v},${v},${v},${grain})`;
+    ctx.fillRect(Math.floor(rnd() * size), Math.floor(rnd() * size), 1 + (rnd() > 0.9 ? 1 : 0), 1);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
 /**
- * Asphalt ribbon along a closed polyline, with white edge lines.
+ * Points every `step` meters along the closed outline, with the horizontal direction and the side vector.
+ * @returns ground positions and frames
+ */
+function walk(outline: number[][], g: Ground, step: number) {
+  const out: { p: THREE.Vector3; dir: THREE.Vector3; side: THREE.Vector3 }[] = [];
+  const up = new THREE.Vector3(0, 1, 0);
+  let next = 0; // distance (m) to the next sample inside the current segment
+  for (let i = 0; i < outline.length; i++) {
+    const [x0, y0] = outline[i], [x1, y1] = outline[(i + 1) % outline.length];
+    const a = at(g, x0, y0), b = at(g, x1, y1);
+    const dir = b.clone().sub(a).setY(0);
+    const len = dir.length();
+    if (len < 1e-6) continue;
+    dir.divideScalar(len);
+    const side = dir.clone().cross(up).normalize();
+    for (; next < len; next += step) {
+      const p = a.clone().addScaledVector(dir, next);
+      out.push({ p: p.setY(g.height(p.x / g.S, -p.z / g.S)), dir, side });
+    }
+    next -= len;
+  }
+  return out;
+}
+
+/**
+ * Asphalt ribbon along a closed polyline, with white edge lines. The cross-section is level; `ground()`
+ * shapes the terrain around the road to it, so nothing dips under the ground.
  * @param outline circuit outline in F1 coordinates
  * @param g ground model
+ * @param high high graphics preset: bigger asphalt texture
  */
-export function makeTrack(outline: number[][], g: Ground) {
-  const pts = [...outline, outline[0]].map(([x, y]) => at(g, x, y, 0.15));
-  const pos: number[] = [], idx: number[] = [], edgeL: THREE.Vector3[] = [], edgeR: THREE.Vector3[] = [];
+export function makeTrack(outline: number[][], g: Ground, high = true) {
+  const pts = [...outline, outline[0]].map(([x, y]) => at(g, x, y));
+  const pos: number[] = [], uvs: number[] = [], idx: number[] = [], edgeL: THREE.Vector3[] = [], edgeR: THREE.Vector3[] = [];
   const up = new THREE.Vector3(0, 1, 0);
+  let dist = 0;
   pts.forEach((p, i) => {
-    const t = pts[Math.min(i + 1, pts.length - 1)].clone().sub(pts[Math.max(i - 1, 0)]).normalize();
+    if (i) dist += p.distanceTo(pts[i - 1]);
+    const t = pts[Math.min(i + 1, pts.length - 1)].clone().sub(pts[Math.max(i - 1, 0)]).setY(0).normalize();
     const side = t.clone().cross(up).normalize().multiplyScalar(TRACK_W / 2);
-    const l = p.clone().add(side), r = p.clone().sub(side);
+    // level across: both edges at the road height (the ground around the track is shaped to it by `ground()`)
+    const l = p.clone().add(side).setY(p.y + 0.3), r = p.clone().sub(side).setY(p.y + 0.3);
     pos.push(l.x, l.y, l.z, r.x, r.y, r.z);
+    uvs.push(0, dist / 10, 1, dist / 10);
     edgeL.push(l.clone().setY(l.y + 0.05));
     edgeR.push(r.clone().setY(r.y + 0.05));
     if (i) idx.push(2 * i - 2, 2 * i - 1, 2 * i, 2 * i - 1, 2 * i + 1, 2 * i);
   });
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(idx);
   geo.computeVertexNormals();
   const group = new THREE.Group();
   // DoubleSide: triangle winding depends on the circuit's driving direction
-  const asphalt = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: "#3b3f45", roughness: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2 }));
+  const asphalt = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+    map: grainTexture(high ? 256 : 64, "#3b3f45", 0.35), roughness: 0.95, side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+  }));
   asphalt.receiveShadow = true;
   group.add(asphalt);
   const white = new THREE.LineBasicMaterial({ color: "#f2f2ee" });
   group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(edgeL), white), new THREE.Line(new THREE.BufferGeometry().setFromPoints(edgeR), white));
   return group;
+}
+
+/** Guard rails 4 m outside the asphalt on both sides (one InstancedMesh; high preset only). */
+export function makeBarriers(outline: number[][], g: Ground) {
+  const items = walk(outline, g, 6);
+  const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.35, 0.9, 6.1).translate(0, 0.55, 0), new THREE.MeshStandardMaterial({ color: "#aeb4ba", metalness: 0.5, roughness: 0.5 }), items.length * 2);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), y = new THREE.Vector3(0, 1, 0);
+  items.forEach(({ p, dir, side }, i) => {
+    q.setFromAxisAngle(y, Math.atan2(dir.x, dir.z));
+    [1, -1].forEach((sgn, k) => {
+      const pos = p.clone().addScaledVector(side, sgn * (TRACK_W / 2 + 4));
+      pos.y = g.height(pos.x / g.S, -pos.z / g.S);
+      mesh.setMatrixAt(2 * i + k, m.compose(pos, q, one));
+    });
+  });
+  mesh.castShadow = true;
+  return mesh;
+}
+
+/**
+ * Light poles every 70 m, alternating sides. The lamp heads glow at night: `group.userData.lamp` is their
+ * material, whose emissiveIntensity the render loop sets from the sun elevation (no real lights: cheap).
+ */
+export function makeLamps(outline: number[][], g: Ground) {
+  const items = walk(outline, g, 70);
+  const pole = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.15, 0.2, 10, 6).translate(0, 5, 0), new THREE.MeshStandardMaterial({ color: "#555b61", metalness: 0.6, roughness: 0.5 }), items.length);
+  const lamp = new THREE.MeshStandardMaterial({ color: "#fff7d6", emissive: "#ffe9a8", emissiveIntensity: 0 });
+  const head = new THREE.InstancedMesh(new THREE.BoxGeometry(1.4, 0.25, 0.6).translate(0, 10.1, 0), lamp, items.length);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), y = new THREE.Vector3(0, 1, 0);
+  items.forEach(({ p, dir, side }, i) => {
+    const pos = p.clone().addScaledVector(side, (i % 2 ? 1 : -1) * (TRACK_W / 2 + 7));
+    pos.y = g.height(pos.x / g.S, -pos.z / g.S);
+    m.compose(pos, q.setFromAxisAngle(y, Math.atan2(dir.x, dir.z)), one);
+    pole.setMatrixAt(i, m);
+    head.setMatrixAt(i, m);
+  });
+  const grp = new THREE.Group();
+  grp.add(pole, head);
+  grp.userData.lamp = lamp;
+  return grp;
 }
 
 /**
@@ -311,21 +456,33 @@ export function loadBuildings(url: string) {
 }
 
 /**
- * Trees in the OSM woods as one InstancedMesh of cones. Positions, sizes and colors are sampled
- * by the `geo` service; here only the instance matrices are filled.
+ * Trees in the OSM woods, sampled by the `geo` service. Three InstancedMeshes: trunks, conifers (cones) and
+ * broadleaves (spheres), picked per tree; only the instance matrices and colors are filled here.
  * @param limit maximum number of trees (lower with the low graphics preset)
+ * @param full false = cones only, no trunks (low preset)
  */
-export function makeTrees(scene: Scene, g: Ground, limit = Infinity) {
+export function makeTrees(scene: Scene, g: Ground, limit = Infinity, full = true) {
   const trees = scene.geo!.trees.slice(0, limit);
-  const mesh = new THREE.InstancedMesh(new THREE.ConeGeometry(3.2, 11, 7).translate(0, 5.5, 0), new THREE.MeshStandardMaterial({ roughness: 0.9 }), trees.length);
+  const broad = (i: number) => full && i % 3 === 0;
+  const nBroad = trees.filter((_, i) => broad(i)).length;
+  const mat = new THREE.MeshStandardMaterial({ roughness: 0.9 });
+  const cones = new THREE.InstancedMesh(new THREE.ConeGeometry(3.2, 11, 7).translate(0, 5.5 + (full ? 1.5 : 0), 0), mat, trees.length - nBroad);
+  const balls = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(4.2, 1).translate(0, 8, 0), mat, nBroad);
+  const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.35, 0.5, 5, 5).translate(0, 2.5, 0), new THREE.MeshStandardMaterial({ color: "#5a4632", roughness: 1 }), full ? trees.length : 1);
   const m = new THREE.Matrix4(), c = new THREE.Color();
+  let ci = 0, bi = 0;
   trees.forEach(([x, y, s, hue, light], i) => {
     m.makeScale(s, s, s).setPosition(at(g, x, y));
-    mesh.setMatrixAt(i, m);
-    mesh.setColorAt(i, c.setHSL(hue, 0.45, light));
+    if (full) trunks.setMatrixAt(i, m);
+    const b = broad(i), mesh = b ? balls : cones, k = b ? bi++ : ci++;
+    mesh.setMatrixAt(k, m);
+    mesh.setColorAt(k, c.setHSL(hue + (b ? 0.04 : 0), 0.45, light + (b ? 0.04 : 0)));
   });
-  mesh.castShadow = true;
-  return mesh;
+  cones.castShadow = balls.castShadow = true;
+  const grp = new THREE.Group();
+  grp.add(cones);
+  if (full) grp.add(balls, trunks);
+  return grp;
 }
 
 /** Flat water surfaces from OSM polygons. */

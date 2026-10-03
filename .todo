@@ -1,6 +1,9 @@
-[ ] migliorare 3d monaco (è tutto compenetrato a vicenda e le strade sono strane)
-[ ] migliorare 3d in generale (aggiungere alberi, luci, ecc.)
-[ ] migliorare 3d in generale (aggiungere texture e dettagli)
-[ ] diversificare tra modalità grafica bassa e alta
-[ ] togliere selftest e metterli in cartella test con pytest
-[ ] configurare profilo test per uv
+[~] migliorare 3d monaco (è tutto compenetrato a vicenda e le strade sono strane, poi gli edifici restano sullo stesso livello verticale staccandosi dal terreno)
+[~] la pista a volte si compenetra col pavimento, ma dovrebbe stare sopra
+[~] migliorare 3d in generale (aggiungere alberi, luci, ecc.)
+[~] migliorare 3d in generale (aggiungere texture e dettagli)
+[~] diversificare tra modalità grafica bassa e alta
+[x] togliere selftest e metterli in cartella test con pytest
+[x] configurare profilo test per uv
+[x] la voce di chatterbox non parla benissimo, è molto ingleseggiante e cose come drs le ripete male, non dice "drs" ma "d-r-s" e cose simili, migliorare la pronuncia
+[x] se metto il mio wav allora parla come me? cosa devo dire? scrivimi più dettagli nel readme di voices

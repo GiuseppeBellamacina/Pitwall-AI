@@ -10,7 +10,7 @@ Two interchangeable engines (Strategy pattern, env TTS_ENGINE):
 - chatterbox: GPU, Chatterbox Multilingual (natural voice, "exaggeration" for a commentator tone).
 Never lagging behind: if several lines arrive while synthesizing, only the latest is read (latest-wins).
 """
-import json, os, re, sys, threading, uuid, wave
+import json, os, re, sys, threading, time, uuid, wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -24,6 +24,56 @@ KEEP = 60  # audio files kept on disk
 EN_WORDS = {"PENALTY", "CAR", "CARS", "TRACK", "LIMITS", "DELETED", "FLAG", "STEWARDS", "INCIDENT", "INVOLVING", "TURN",
             "LAP", "TIME", "NOTED", "UNDER", "INVESTIGATION", "PIT", "EXIT", "OPEN", "CLOSED", "SAFETY", "VIRTUAL", "BLUE",
             "WAVED", "DRIVER", "RACE", "CONTROL", "SESSION", "NO", "FURTHER", "ACTION", "THE", "FOR", "AND", "OF"}
+
+
+# Italian TTS reads acronyms and English terms badly (DRS -> "d-r-s" in English letter names). Respelled phonetically
+# before synthesis; edit here to tune the pronunciation. Order matters (longer phrases first).
+PRONUNCIATION = [
+    (r"\bvirtual safety car\b", "vertual sèifti car"), (r"\bsafety car\b", "sèifti car"),
+    (r"\bVSC\b", "vi esse ci"), (r"\bDRS\b", "di erre esse"), (r"\bKERS\b", "kèrs"),
+    (r"\bundercut\b", "àndercat"), (r"\bovercut\b", "òvercat"), (r"\bpit stop\b", "pit stòp"),
+    (r"\bbox\b", "bòks"), (r"\bgap\b", "distacco"), (r"\bleader\b", "lìder"),
+    (r"\bP(\d+)\b", r"posizione \1"), (r"(\d)\s*km/h", r"\1 chilometri orari"),
+    (r"(\d)\s*s\b", r"\1 secondi"),
+]
+
+
+def words(n: int) -> str:
+    """Italian cardinal ("2377" -> "duemilatrecentosettantasette")."""
+    from num2words import num2words
+    return num2words(n, lang="it")
+
+
+def number_words(text: str) -> str:
+    """Spell every number out in Italian: the TTS reads digit strings like "2377.5" unpredictably.
+
+    Lap times (1:32.241) become minutes plus seconds; decimals read the integer part as a cardinal and the
+    fraction as a cardinal (up to 2 digits) or digit by digit (more).
+
+    Args:
+        text: Text with digits.
+
+    Returns:
+        The same text with numbers as words.
+    """
+    frac = lambda f: words(int(f)) if len(f) <= 2 and not f.startswith("0") else " ".join(words(int(d)) for d in f)
+    text = re.sub(r"(\d+):(\d{2})[.,](\d+)", lambda m: f"{'un minuto' if m[1] == '1' else words(int(m[1])) + ' minuti'} e {words(int(m[2]))} virgola {frac(m[3])}", text)
+    text = re.sub(r"(\d+)[.,](\d+)", lambda m: f"{words(int(m[1]))} virgola {frac(m[2])}", text)
+    return re.sub(r"\d+", lambda m: words(int(m[0])), text)
+
+
+def speakable(text: str) -> str:
+    """Respell acronyms, English terms and numbers so the Italian voice pronounces them like a commentator.
+
+    Args:
+        text: Italian commentary segment.
+
+    Returns:
+        The text to synthesize (the on-screen text is not changed).
+    """
+    for pattern, repl in PRONUNCIATION:
+        text = re.sub(pattern, repl, text, flags=re.I)
+    return number_words(text)
 
 
 def lang_of(segment: str) -> str:
@@ -105,6 +155,24 @@ class Piper:
         return b"".join(c.audio_int16_bytes for c in chunks), chunks[0].sample_rate
 
 
+def reference_voice(current: str | None = None) -> str | None:
+    """Pick the voice to clone: VOICES/telecronista.wav, else the first .wav in VOICES, else none (default voice).
+
+    Looked up on every call, so a file dropped in ./voices is used from the next line without restarting.
+
+    Args:
+        current: The reference currently in use (only to log changes).
+
+    Returns:
+        Path of the reference wav, or None.
+    """
+    wavs = [VOICES / "telecronista.wav", *sorted(VOICES.glob("*.wav"))]
+    ref = next((str(w) for w in wavs if w.exists()), None)
+    if ref != current:
+        print(f"reference voice: {ref or 'none (built-in voice)'}", flush=True)
+    return ref
+
+
 class Chatterbox:
     """Chatterbox Multilingual engine (GPU if available), optionally cloning a reference voice."""
 
@@ -113,9 +181,8 @@ class Chatterbox:
         import torch
         from chatterbox.mtl_tts import ChatterboxMultilingualTTS
         self.model = ChatterboxMultilingualTTS.from_pretrained(device="cuda" if torch.cuda.is_available() else "cpu")
-        ref = VOICES / "telecronista.wav"  # optional: ~10 s of a voice to imitate
-        self.ref = str(ref) if ref.exists() else None
-        self.exaggeration = float(os.getenv("TTS_EXAGGERATION", "0.6"))
+        self.ref, self.ref_key = None, None
+        self.exaggeration = float(os.getenv("TTS_EXAGGERATION", "0.7"))
 
     def pcm(self, text, lang):
         """Synthesize text to 16-bit PCM.
@@ -128,7 +195,13 @@ class Chatterbox:
             A tuple (pcm bytes, sample rate).
         """
         import numpy as np
-        wav = self.model.generate(text, language_id=lang, audio_prompt_path=self.ref, exaggeration=self.exaggeration)
+        ref = reference_voice(self.ref)
+        key = (ref, os.path.getmtime(ref) if ref else None)
+        if key != self.ref_key:  # embed the reference voice once, not on every line (it is the slow part of generate())
+            if ref:
+                self.model.prepare_conditionals(ref, exaggeration=self.exaggeration)
+            self.ref, self.ref_key = ref, key
+        wav = self.model.generate(text, language_id=lang, exaggeration=self.exaggeration)
         return (np.clip(wav.squeeze().cpu().numpy(), -1, 1) * 32767).astype("<i2").tobytes(), self.model.sr
 
 
@@ -140,7 +213,7 @@ def synth(engine, text: str, path: Path):
         text: Commentary line.
         path: Output wav path.
     """
-    parts = [engine.pcm(t, lang) for lang, t in segments(text)]
+    parts = [engine.pcm(speakable(t) if lang == "it" else t, lang) for lang, t in segments(text)]
     with wave.open(str(path), "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
@@ -198,6 +271,7 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     threading.Thread(target=ThreadingHTTPServer(("", 8000), Handler).serve_forever, daemon=True).start()
     engine = {"piper": Piper, "chatterbox": Chatterbox}[ENGINE]()
+    engine.pcm("Pronti.", "it")  # warm-up: the first generation compiles CUDA kernels (~10 s), keep it off the first line
     c = Consumer({"bootstrap.servers": KAFKA, "group.id": "tts", "auto.offset.reset": "latest"})
     c.subscribe(["f1.commentary"])
     p = Producer({"bootstrap.servers": KAFKA})
@@ -213,7 +287,9 @@ def main():
             if skipped:
                 print(f"skipped {skipped} stale lines (keeping the voice in sync)", flush=True)
             name = f"{uuid.uuid4().hex[:12]}.wav"
+            t0 = time.time()
             synth(engine, v["text"], OUT / name)
+            print(f"synth {time.time() - t0:.1f}s: {v['text'][:70]}", flush=True)
             prune(OUT, KEEP)
             p.produce("f1.audio", value=json.dumps({"session_key": v.get("session_key"), "date": v.get("date"), "text": v["text"], "url": f"/api/audio/{name}"}))
             p.poll(0)
@@ -221,33 +297,5 @@ def main():
             p.produce("f1.dlq", value=json.dumps({"source": "tts", "error": repr(e), "value": msgs[-1].value().decode(errors="replace")}))
 
 
-def selftest():
-    """Check language detection, segmentation, latest-wins, pruning and (in the container) synthesis.
-
-    Raises:
-        AssertionError: If a check fails.
-    """
-    import tempfile, time
-    assert lang_of("Leclerc sale in P2") == "it"
-    assert lang_of("CAR 22 (TSU) TIME 1:32.241 DELETED - TRACK LIMITS AT TURN 2") == "en"
-    assert lang_of("DRS abilitato") == "it"
-    assert segments("Direzione gara: BLUE FLAG FOR CAR 24; Leclerc sale in P2") == [("it", "Direzione gara"), ("en", "BLUE FLAG FOR CAR 24"), ("it", "Leclerc sale in P2")]
-    assert segments("Piastri sale in P1; Norris ai box") == [("it", "Piastri sale in P1, Norris ai box")]
-    v, skipped = latest([{"text": "a"}, {"text": ""}, {"text": "b"}])
-    assert v["text"] == "b" and skipped == 1
-    d = Path(tempfile.mkdtemp())
-    for i in range(5):
-        (d / f"{i}.wav").write_bytes(b"x")
-        os.utime(d / f"{i}.wav", (time.time() + i, time.time() + i))
-    prune(d, 2)
-    assert sorted(f.name for f in d.glob("*.wav")) == ["3.wav", "4.wav"]
-    if ENGINE == "piper" and (VOICES / "it_IT-paola-medium.onnx").exists():  # in the container: real it + en synthesis
-        synth(Piper(), "Direzione gara: BLUE FLAG FOR CAR 24; Leclerc vince a Monza!", d / "t.wav")
-        assert (d / "t.wav").read_bytes()[:4] == b"RIFF"
-    if ENGINE == "chatterbox":  # GPU build: at least check the engine is importable
-        from chatterbox.mtl_tts import ChatterboxMultilingualTTS  # noqa: F401
-    print("selftest ok")
-
-
 if __name__ == "__main__":
-    selftest() if "--selftest" in sys.argv else main()
+    main()

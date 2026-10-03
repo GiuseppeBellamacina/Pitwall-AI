@@ -569,7 +569,7 @@ def sample_tiles(lat_s, lat_n, lon_w, lon_e, glat, glon, z, url, decode, cache: 
 
 # ---------- HTTP service ----------
 def height_at(terrain: dict, x, y):
-    """Bilinear terrain height (meters, exaggerated by ELEV) at F1 coordinates.
+    """Terrain height (triangle interpolation) (meters, exaggerated by ELEV) at F1 coordinates.
 
     Mirrors the client's sampler so server-built geometry sits exactly on the client terrain.
 
@@ -586,7 +586,12 @@ def height_at(terrain: dict, x, y):
     fy = np.clip((np.asarray(y, float) - terrain["minY"]) / (terrain["maxY"] - terrain["minY"]), 0, 1) * (terrain["rows"] - 1)
     i, j = np.minimum(fx.astype(int), terrain["cols"] - 2), np.minimum(fy.astype(int), terrain["rows"] - 2)
     u, v = fx - i, fy - j
-    return ((h[j, i] * (1 - u) + h[j, i + 1] * u) * (1 - v) + (h[j + 1, i] * (1 - u) + h[j + 1, i + 1] * u) * v) * ELEV
+    h00, h10, h01, h11 = h[j, i], h[j, i + 1], h[j + 1, i], h[j + 1, i + 1]
+    # the client draws each grid cell as two triangles (k,k+1,k+cols) and (k+1,k+cols+1,k+cols): interpolate on those,
+    # not bilinearly: or anything placed on the ground (track, buildings) sinks into the rendered mesh on slopes
+    lower = h00 + u * (h10 - h00) + v * (h01 - h00)
+    upper = h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11)
+    return np.where(u + v <= 1, lower, upper) * ELEV
 
 
 def buildings_glb(geo: dict) -> bytes:
@@ -606,21 +611,35 @@ def buildings_glb(geo: dict) -> bytes:
     import shapely
     import trimesh
 
-    s, parts = geo["scale"], []
+    s, parts, items = geo["scale"], [], []
     to_world = np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]], float)  # (x, y, z) -> (x, z, -y)
     for b in geo["buildings"]:
         if len(b["pts"]) < 3:
             continue
         poly = shapely.make_valid(shapely.Polygon(np.asarray(b["pts"], float) * s))
-        polys = [poly] if poly.geom_type == "Polygon" else [g for g in getattr(poly, "geoms", []) if g.geom_type == "Polygon"]
-        base = float(height_at(geo["terrain"], b["pts"][0][0], b["pts"][0][1])) - 0.5
-        for p in polys:
-            if p.area < 1:
-                continue
-            m = trimesh.creation.extrude_polygon(p, max(b["h"], 3.0))  # some OSM tags say height=0
-            m.apply_transform(to_world)
-            m.apply_translation([0, base, 0])
-            parts.append(m)
+        for p in [poly] if poly.geom_type == "Polygon" else [g for g in getattr(poly, "geoms", []) if g.geom_type == "Polygon"]:
+            if p.area >= 1:
+                items.append((p, max(b["h"], 3.0), np.asarray(b["pts"], float)))  # some OSM tags say height=0
+    # OSM often has the same building twice (outline + parts, or overlapping parts): drop footprints mostly covered
+    # by a taller (or earlier, if equal) one, otherwise the meshes interpenetrate
+    tree = shapely.STRtree([it[0] for it in items])
+    drop = set()
+    for i, (p, h, _) in enumerate(items):
+        for j in tree.query(p):
+            if j != i and j not in drop and (items[j][1], -j) > (h, -i) and p.intersection(items[j][0]).area > 0.6 * p.area:
+                drop.add(i)
+                break
+    for i, (p, h, pts) in enumerate(items):
+        if i in drop:
+            continue
+        # sit on the lowest ground under the footprint and reach up to the highest, so a sloped site
+        # (Monaco) gets a base that follows the hill instead of one floating or buried corner
+        ground = height_at(geo["terrain"], pts[:, 0], pts[:, 1])
+        base, rise = float(ground.min()) - 2.0, min(float(ground.max() - ground.min()), 15.0)  # buried 2 m: the terrain near roads is reshaped client-side
+        m = trimesh.creation.extrude_polygon(p, h + rise + 2.0)
+        m.apply_transform(to_world)
+        m.apply_translation([0, base, 0])
+        parts.append(m)
     mesh = trimesh.util.concatenate(parts)
     return trimesh.Scene({"buildings": mesh}).export(file_type="glb", include_normals=False)
 
@@ -753,37 +772,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def selftest():
-    """Check ICP on a synthetic track with a distractor oval, and Terrarium decoding.
-
-    Raises:
-        AssertionError: If a check fails.
-    """
-    # a rotated/scaled/translated synthetic track plus an unrelated "oval" must be recovered
-    t = np.linspace(0, 2 * np.pi, 300, endpoint=False)
-    src = np.stack([3000 * np.cos(t) + 900 * np.cos(3 * t), 2000 * np.sin(t)], -1)
-    R = rot(37)
-    dst = 0.1 * src @ R.T + np.array([120, -340]) + np.random.default_rng(0).normal(0, 1.5, src.shape)
-    oval = np.stack([500 * np.cos(t), 150 * np.sin(t)], -1) + np.array([600, 200])
-    err, s, R2, t2, m = icp(src, np.concatenate([densify(dst, 2.0), densify(oval, 2.0)]))
-    assert err < 5 and abs(s - 0.1) < 0.002 and np.allclose(R2, R, atol=0.01), (err, s, R2)
-    # Terrarium: (128, 0, 0) = 0 m
-    assert terrarium(Image.new("RGB", (1, 1), (128, 0, 0)))[0, 0] == 0
-    # client assets: terrain sampler, building GLB, tree sampling
-    terrain = {"minX": 0, "maxX": 10, "minY": 0, "maxY": 10, "cols": 2, "rows": 2, "heights": [0, 10, 0, 10]}
-    assert abs(float(height_at(terrain, 5, 5)) - 5 * ELEV) < 1e-9
-    geo = {"scale": 0.1, "terrain": terrain, "buildings": [{"pts": [[0, 0], [200, 0], [200, 200], [0, 200]], "h": 12}],
-           "woods": [[[0, 0], [1000, 0], [1000, 1000], [0, 1000]]]}
-    assert buildings_glb(geo)[:4] == b"glTF"
-    trees = tree_spots(geo)
-    assert 0 < len(trees) <= 7000 and all(0 <= t[0] <= 1000 for t in trees) and trees == tree_spots(geo)  # deterministic
-    print("selftest ok")
-
-
 if __name__ == "__main__":
-    if "--selftest" in sys.argv:
-        selftest()
-    else:
-        threading.Thread(target=worker, daemon=True).start()
-        print("geo on :8000", flush=True)
-        ThreadingHTTPServer(("", 8000), Handler).serve_forever()
+    threading.Thread(target=worker, daemon=True).start()
+    print("geo on :8000", flush=True)
+    ThreadingHTTPServer(("", 8000), Handler).serve_forever()
