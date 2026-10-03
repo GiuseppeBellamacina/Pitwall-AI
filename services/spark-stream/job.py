@@ -188,6 +188,20 @@ class Processor:
                 if v.get("type") == "session_start":
                     last = (v["session_key"], m.timestamp()[1])
 
+    def wait_warm(self, timeout: float = 60.0):
+        """Block until the strategy query has processed its first rows (or `timeout` expires).
+
+        The replayer sends the pre-start state before waiting for the handshake, so "ready" means the
+        starting grid is already computed. Without this the first batch (Python workers cold start,
+        about 25 s) would land after lights out and the standings would stay empty for the first laps.
+
+        Args:
+            timeout: Maximum seconds to wait.
+        """
+        q, deadline = self.queries[1], time.time() + timeout
+        while time.time() < deadline and q.isActive and not any(p["numInputRows"] > 0 for p in q.recentProgress):
+            time.sleep(0.5)
+
     def switch(self, session: int, since_ms: int, announce: bool = True):
         """Restart both queries for `session` with a fresh checkpoint, then confirm readiness.
 
@@ -204,6 +218,7 @@ class Processor:
         self.queries = [telemetry(self.spark, session, since_ms, ckpt), strategy(self.spark, session, since_ms, ckpt)]
         self.session = (session, since_ms)
         if announce:
+            self.wait_warm()
             self.producer.produce("f1.session", key="race", value=json.dumps({"type": "processor_ready", "session_key": session}))
             self.producer.flush()
         print(f"queries running for session {session}", flush=True)

@@ -94,7 +94,7 @@ Goal: a TV-style endless broadcast. Races play one after the other with race car
   | Event | From | Content |
   |---|---|---|
   | `session_start` | replayer | Session key, race card (meeting and official name, circuit, place, country, lights-out UTC, GMT offset, laps, year, weather at the start), `start_in`. |
-  | `processor_ready` | spark-stream | Queries restarted for the session. The replayer waits up to 90 s. |
+  | `processor_ready` | spark-stream | Queries restarted for the session and the grid computed. The replayer waits up to 150 s (cold Spark: about 100 s). |
   | `race_start` | replayer | Lights out. |
   | `session_end` | replayer | Final classification (from the last positions), fastest lap, next race card, `next_in`. |
 

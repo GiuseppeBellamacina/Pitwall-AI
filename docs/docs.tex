@@ -228,7 +228,7 @@ Le gare della playlist si susseguono all'infinito e nessun servizio viene riavvi
 \textbf{Evento} & \textbf{Produttore} & \textbf{Contenuto ed effetto}\\
 \midrule\endhead
 \code{session\_start} & replayer & Chiave della sessione, scheda della gara (nome del Gran Premio e nome ufficiale, circuito, localit\`a, paese, orario UTC dello spegnimento dei semafori, fuso orario, giri, anno, meteo alla partenza) e secondi al via (\code{start\_in}). Spark riavvia le query, commentator, engineer e gateway azzerano le viste, la UI mostra la scheda della gara.\\
-\code{processor\_ready} & spark-stream & \emph{Handshake}: le query sono ripartite per quella sessione. Il replayer lo attende al massimo 90\,s, poi parte comunque.\\
+\code{processor\_ready} & spark-stream & \emph{Handshake}: le query sono ripartite per quella sessione e lo stato pre-gara (la griglia) \`e stato calcolato. Il replayer lo attende al massimo 150\,s (a freddo Spark ne impiega circa 100), poi parte comunque.\\
 \code{race\_start} & replayer & Spegnimento dei semafori: la UI spegne le luci, la telecronaca annuncia il via.\\
 \code{session\_end} & replayer & Classifica finale (dalle ultime posizioni), giro pi\`u veloce, scheda della gara successiva e secondi all'inizio (\code{next\_in}): bandiera a scacchi e schermata del vincitore.\\
 \bottomrule

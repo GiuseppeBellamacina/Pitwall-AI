@@ -66,7 +66,7 @@ The playlist runs forever and no service is restarted between races: every servi
 | Event | From | Content / effect |
 |---|---|---|
 | `session_start` | replayer | Session key, race card (GP name, circuit, place, lights-out time, GMT offset, laps, year, weather at the start) and `start_in` seconds. Spark restarts its queries, the commentator and the gateway reset their views, the UI shows the race card. |
-| `processor_ready` | spark-stream | Handshake: queries restarted for that session. The replayer waits for it up to 90 s. |
+| `processor_ready` | spark-stream | Handshake: queries restarted for that session and the pre-start state (grid) computed. The replayer waits for it up to 150 s (a cold Spark takes about 100 s the first time). |
 | `race_start` | replayer | Lights out: start lights go out in the UI, "Semaforo verde" in the commentary. |
 | `session_end` | replayer | Final classification, fastest lap, next race card and `next_in` seconds: chequered flag, then the winner screen. |
 

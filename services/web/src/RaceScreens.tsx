@@ -115,7 +115,9 @@ export default function RaceScreens({ life, weather, drivers }: { life: Lifecycl
     return (
       <div className="race-screen prestart">
         <Card card={life.card} weather={weather} />
-        {left != null && left <= 5 ? <BigLights lit={Math.min(5, 6 - Math.max(left, 1))} out={false} /> : <p className="countdown">Partenza tra <b>{left ?? "…"}</b> s</p>}
+        {left === 0 ? <p className="countdown">Preparo l'analisi in tempo reale: la gara parte tra poco…</p>
+          : left != null && left <= 5 ? <BigLights lit={6 - left} out={false} />
+          : <p className="countdown">Partenza tra <b>{left ?? "…"}</b> s</p>}
       </div>
     );
   }

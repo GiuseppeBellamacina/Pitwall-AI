@@ -28,8 +28,9 @@ Write-Host "Starting PitWall$(if ($GPU) { ' with GPU (LLM + Chatterbox voice)' }
 docker compose @files up -d --build @services
 if ($LASTEXITCODE -ne 0) { throw "docker compose up failed" }
 
-$port = (Select-String -Path .env -Pattern '^UI_PORT=(\d+)' | Select-Object -First 1).Matches.Groups[1].Value
-if (-not $port) { $port = 3000 }
+$port = 3000  # UI_PORT is optional in .env
+$m = Select-String -Path .env -Pattern '^UI_PORT=(\d+)' | Select-Object -First 1
+if ($m) { $port = $m.Matches[0].Groups[1].Value }
 
 Write-Host "Waiting for the gateway..." -NoNewline
 for ($i = 0; $i -lt 120; $i++) {

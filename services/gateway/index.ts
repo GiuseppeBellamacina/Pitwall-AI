@@ -30,6 +30,12 @@ let life: Lifecycle = { session: null, phase: "idle" };
 // belong to a previous lap of the playlist and are ignored.
 const startedAt = new Map<number, number>();
 
+// Low-rate messages seen in the last RECENT_MS: Kafka orders messages only within a partition, so the data
+// of a race can be consumed just before its session_start; they are re-applied after the view is reset.
+const RECENT_MS = 15_000;
+const recent: { at: number; topic: string; v: any; ts: number }[] = [];
+const LOW_RATE = new Set(["f1.drivers", "f1.insights", "f1.commentary", "f1.race_control", "f1.weather"]);
+
 const locations = new Map<number, any>(); // conflation: only the latest position per driver
 const telemetry = new Map<number, any>(); // same for telemetry (onboard HUD)
 const pending = new Map<string, (v: any) => void>(); // request-reply: correlation id -> resolver
@@ -65,7 +71,8 @@ function lifecycle(e: any, ts: number) {
   switch (e.type) {
     case "session_start":
       startedAt.set(e.session_key, ts);
-      views.set(e.session_key, newView()); // a repeated race starts from a clean view
+      const fresh = views.set(e.session_key, newView()).get(e.session_key)!; // a repeated race starts from a clean view
+      for (const r of recent) if (r.v.session_key === e.session_key && r.ts >= ts) apply(r.topic, r.v, fresh, false);
       life = { session: e.session_key, phase: "prestart", card: e.card, startAt: ts + e.start_in * 1000 };
       sentTrack = 0;
       return true;
@@ -258,6 +265,10 @@ await consumer.run({
     if (topic === "f1.audio") { server.publish("live", JSON.stringify({ topic, data: v })); return; }
     const s = v.session_key;
     if (s == null || ts < (startedAt.get(s) ?? 0)) return; // unknown session or a previous lap of the playlist
+    if (LOW_RATE.has(topic)) {
+      recent.push({ at: Date.now(), topic, v, ts });
+      while (recent.length && recent[0].at < Date.now() - RECENT_MS) recent.shift();
+    }
     if (apply(topic, v, viewOf(s), s === life.session)) server.publish("live", JSON.stringify({ topic, data: v }));
   },
 });

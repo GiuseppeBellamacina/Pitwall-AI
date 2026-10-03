@@ -455,7 +455,7 @@ class Conductor:
         self.p.flush()
         print(f"session event: {event['type']} {event['session_key']}", flush=True)
 
-    def wait_ready(self, session: int, timeout: float = 90.0):
+    def wait_ready(self, session: int, timeout: float = 150.0):
         """Wait until spark-stream confirms it restarted its queries for `session`.
 
         Args:
@@ -475,8 +475,8 @@ class Conductor:
     def run(self, race: Race, next_race: Race):
         """Replay one race through its whole lifecycle.
 
-        Pre-race state (grid, tyres) is fast-forwarded right after the handshake, so the tower is
-        filled during the countdown; telemetry and positions are skipped until lights out.
+        Pre-race state (grid, tyres) is fast-forwarded right after `session_start`; the handshake
+        comes after it and means Spark has computed it, so the tower is filled before lights out; telemetry and positions are skipped until lights out.
 
         Args:
             race: Race to replay.
@@ -489,7 +489,6 @@ class Conductor:
         for d in race.small["drivers"]:
             self.send("f1.drivers", clean(d))
         self.p.flush()
-        self.wait_ready(s)
 
         start = race.lights_out + timedelta(minutes=START_AT_MIN)
         positions, best = {}, {}
@@ -505,6 +504,9 @@ class Conductor:
                 continue
             if d >= start:
                 if not started:
+                    # the whole pre-start state has been sent: Spark answers once it has computed it (grid on screen)
+                    self.p.flush()
+                    self.wait_ready(s)
                     time.sleep(max(0.0, start_wall - time.time()))  # let the countdown and lights finish
                     self.phase({"type": "race_start", "session_key": s})
                     started, t0, d0 = True, time.monotonic(), d
