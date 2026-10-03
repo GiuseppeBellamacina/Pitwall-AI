@@ -44,13 +44,13 @@ scene_ready() { curl -sf "http://localhost:$port/api/scene?session=$1" >/dev/nul
 wait_until "containers (healthy / init jobs completed)" 30 containers_ok
 wait_until "gateway" 5 curl -sf "http://localhost:$port/health" -o /dev/null
 wait_until "voice engine (tts)" 30 tts_ready
-races=$(sed -n 's/^RACES=\(.*\)//p' .env | head -1 | tr -d '')
+races=$(sed -n 's/^RACES=\(.*\)/\1/p' .env | head -1 | tr -d '\r')
 for r in ${races//,/ }; do wait_until "3D scene of race $r" 30 scene_ready "$r"; done
 if [ ${#files[@]} -gt 0 ]; then
   wav=$(ls voices/telecronista.wav voices/*.wav 2>/dev/null | head -1 || true)
-  echo "Voice: ${wav:+cloning $(basename "$wav")}${wav:-built-in (put a .wav in voices/ to clone yours)}"
+  if [ -n "$wav" ]; then echo "Voice: cloning $(basename "$wav")"; else echo "Voice: built-in (put a .wav in voices/ to clone yours)"; fi
 fi
-docker compose ${files[@]+"${files[@]}"} ps --format "table {{.Service}}	{{.Status}}"
+docker compose ${files[@]+"${files[@]}"} ps --format "table {{.Service}}\t{{.Status}}"
 
 echo "PitWall          http://localhost:$port"
 echo "From another PC: http://$(hostname):$port (LAN or Tailscale; see README, 'Remote server')"

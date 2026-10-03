@@ -172,15 +172,18 @@ Done on the RTX 4070 SUPER PC (12 GB), all verified by logs, tests and API check
 7. **Automated screenshots:** with Bun, headless Edge startup times out; with Node it works (`playwright-core`, `channel: "msedge"`).
 
 ## TODO (by priority)
-1. **Look at the 3D scene by eye** (no browser was available in the iteration 5 session): road leveling and terrain shaping on Monaco, building bases, car tilt, Alta/Leggera presets, and what "Strade strane" on Monaco referred to.
-2. **Kibana charts:** the dashboard has streams (saved searches) only; add Lens charts (tyre degradation per driver, pace per lap).
-3. **Port the start gate waits to `start.sh`** (it lacks the readiness checks and the browser opening that `start.ps1` has).
-4. **Optional:**
+1. **3D polish found by eye** (Edge headless + `playwright-core` from a scratch folder, Monaco, Alta, on the 4070 PC, 2026-10-03):
+   - Verified: the road is level and cars sit on the asphalt in chase, helicopter and onboard shots; kerbs, gantry and boards look right; buildings follow the terrain; start-up shows "preparing", the grid in the tower, then the 30 s countdown.
+   - To look at: a few dark "?" name labels float over cars (labels have `depthTest: false`, so they show through buildings; `makeCar` gets no driver for them even though the gateway has all 20, still unexplained); some Monaco buildings next to the road are big flat slabs whose roofs reach road level (the lowest-ground base plus slope cover makes them tall on the downhill side); the onboard commentary caption hides much of the view.
+   - Still unknown: what "strade strane" on Monaco referred to (ask).
+2. **Optional:**
    - Telegram bot (`/follow`, `/ask` on the same request-reply);
    - team-radio transcription with faster-whisper on CPU;
    - MLlib model for pit probability;
    - session selector in the UI (the gateway already keeps the last 3 sessions);
    - a larger LLM for commentary only if VRAM allows (the 4B-class model still invents small details).
+
+Closed in iteration 5 (second pass): Kibana now has Lens charts (tyre degradation per driver, pit probability per driver, events per type) on the dashboard, imported from `kibana-objects.ndjson` (the Lens objects need `typeMigrationVersion: 8.9.0` or Kibana fails the import with a 500); `start.sh` has the same readiness waits, voice line and browser opening as `start.ps1` (tested: it waited for the cold start of the whole stack, including the 3D scene).
 
 ## Key files
 - `services/replayer/main.py`: `Conductor.run()` (race lifecycle), `race_window()`, `race_card()`, `final_results()`.

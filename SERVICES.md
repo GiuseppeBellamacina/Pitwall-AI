@@ -173,7 +173,7 @@ Text is split into Italian/English segments (race-control messages left in Engli
 **Patterns:** CQRS (read model).
 
 ## kibana / kibana-setup
-**What.** Kibana (port 5601) for exploring data; `kibana-setup` creates one data view per topic over its daily indices (`f1-<topic>-*`) with **`@timestamp` (arrival time)** as time field, imports `kibana-objects.ndjson` (saved searches and the dashboard **PitWall AI: live**: commentary, events, race control, Spark strategy per driver, DLQ, plus a legend) and makes Kibana open on it with "Last 15 minutes" and a 5 s refresh. `date` inside each row is the race time (2024): used as time field, a range of "now" would show nothing.
+**What.** Kibana (port 5601) for exploring data; `kibana-setup` creates one data view per topic over its daily indices (`f1-<topic>-*`) with **`@timestamp` (arrival time)** as time field, imports `kibana-objects.ndjson` (saved searches and the dashboard **PitWall AI: live**: commentary, events, race control, Spark strategy per driver, DLQ, plus a legend, and three Lens charts: tyre degradation per driver, pit probability per driver, events per type) and makes Kibana open on it with "Last 15 minutes" and a 5 s refresh. `date` inside each row is the race time (2024): used as time field, a range of "now" would show nothing.
 
 **Why.** It enables ad hoc analysis (stints, aggregated telemetry, penalties) without writing code. Rebuild the setup with `docker compose run --rm kibana-setup`.
 

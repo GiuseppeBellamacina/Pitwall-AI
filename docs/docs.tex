@@ -630,9 +630,9 @@ La configurazione completa senza GPU usa circa 6\,GB di RAM (Elasticsearch, Logs
   \item Alla prima gara dopo l'avvio Spark \`e ancora a freddo: il primo batch arriva circa 24\,s dopo il via. Le gare successive sono pronte prima della partenza.
   \item Il replay si ferma due minuti di tempo di gara dopo la bandiera: in quella finestra la telecronaca pu\`o raccontare qualche cambio di posizione avvenuto dopo l'arrivo.
   \item Il live richiede l'abbonamento OpenF1 e un adapter dedicato, che scriva sugli stessi topic.
-  \item La dashboard Kibana contiene solo flussi (ricerche salvate): mancano i grafici (per esempio degrado delle gomme per pilota) da costruire con Lens.
+  \item La dashboard Kibana ha tre grafici Lens (degrado gomme, probabilit\`a di sosta, eventi per tipo) oltre ai flussi; altri grafici si costruiscono con Lens.
   \item Il modello piccolo inventa ancora qualche dettaglio nelle frasi LLM; un modello pi\`u grande migliorerebbe la fedelt\`a se la VRAM lo consente.
-  \item \code{start.sh} non ha ancora le attese e l'apertura del browser di \code{start.ps1}.
+  \item Dall'esame a occhio del 3D (Monaco, Alta): qualche etichetta ``?'' sopra le auto non ancora spiegata, edifici grandi e piatti accanto alla strada, didascalia della telecronaca che copre l'onboard.
   \item La foto satellitare Esri \`e usata con attribuzione per scopo didattico; un uso pubblico richiederebbe di verificarne la licenza per la cache offline.
 \end{itemize}
 
