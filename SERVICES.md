@@ -63,7 +63,7 @@ MultiViewer + OSM + Esri ─► geo ──┐
 2. Caches it in `./data`.
 3. Republishes it to Kafka at `SPEED`, preserving the real timing between events.
 4. Merges all sources with a k-way merge (`heapq.merge`), so memory stays constant even with over 700k rows.
-5. Plays the races (`RACES`, default Monza, Imola, Monaco 2024) one after the other in an endless loop and conducts their lifecycle on `f1.session`. Per race: `session_start` (race card: GP, circuit, place, lights-out time, GMT offset, laps, weather at the start) → drivers → waits up to 150 s for Spark's `processor_ready` (sent once the pre-start state is computed) → fast-forwards the pre-start state (skipping location and telemetry) so the standings show the grid → `race_start` after `PRE_START` seconds → paced replay (red-flag suspensions fast-forwarded, keeping 30 s at both ends) → stops 2 minutes of race time after the chequered flag → `session_end` (final classification from the last positions, fastest lap, next race card) → waits `INTERMISSION` seconds.
+5. Plays the races (`RACES`, default Monza, Imola, Monaco 2024) one after the other in an endless loop and conducts their lifecycle on `f1.session`. Before each race it waits until the gateway reports a connected UI (`WAIT_UI`, `GET /ui`). Per race: `session_start` (race card: GP, circuit, place, date, weather; no start time yet, the UI says "preparing") → drivers → the pre-start state (grid, tyres) is fast-forwarded without location/telemetry → wait for `processor_ready` from Spark → the last pre-start position of every car is published (the grid is on screen) → `countdown` (`PRE_START` seconds of countdown and start lights, started only now) → `race_start` (held if the UI went away) → paced replay at `SPEED`, red-flag suspensions fast-forwarded → chequered flag + 2 minutes → `session_end` (classification, fastest lap, next race) → `INTERMISSION` seconds.
 
 **Why.**
 - **OpenF1 live data is paid, history is free**: replay makes the demo always available.
@@ -73,9 +73,10 @@ MultiViewer + OSM + Esri ─► geo ──┐
   - `"+1 LAP"` becomes `null`.
 
   This way the rest of the system does not depend on the source's quirks.
-- The handshake with Spark avoids starting a race while the stream processor is not yet reading it (cold JVM, previous race's queries).
+- The handshake with Spark avoids starting a race while the stream processor is not yet reading it (cold JVM, previous race's queries). Everything that needs warming up happens during "preparing", never after the countdown.
+- The UI gate (`WAIT_UI`) guarantees that nobody opens the page on a race already in progress.
 
-**Patterns:** Adapter / Anti-Corruption Layer, Producer, Choreography (conductor of the lifecycle).
+**Patterns:** Adapter / Anti-Corruption Layer, Producer, Choreography (conductor of the lifecycle), Gate.
 
 ## geo
 **What.** Builds the georeferenced 3D scene of every circuit in `RACES` (waiting for the replayer's `session.json`) and serves it over HTTP (`/scene.json?session=K` and per-session assets).
@@ -89,6 +90,7 @@ MultiViewer + OSM + Esri ─► geo ──┐
 4. It downloads terrain from Terrarium tiles and satellite imagery from Esri tiles.
 5. It converts everything into the F1 coordinate system and computes the north/east directions needed for the sun. Race laps come from the replayed data (Monaco 78), with the 305 km rule only as fallback.
 6. It does the heavy geometry for the browser: it extrudes and triangulates all buildings into one `buildings.glb` (already in world coordinates, ~0.5 MB gzipped), samples the tree positions, and makes a 2048 px satellite copy for weak clients. The browser only uploads ready-made geometry to the GPU.
+7. Terrain height is interpolated on the same triangles the browser renders (`height_at`), so server geometry matches the client mesh on slopes. Buildings are placed on the lowest ground under their footprint (buried 2 m, the client reshapes the terrain near roads) and overlapping footprints are merged (a footprint more than 60 % covered by a taller one is dropped).
 
 **Why.** This is what makes the 3D view different from the usual maps: the race runs in the real place. It is built once and then read from the cache (Cache-Aside); the often overloaded Overpass servers are handled with multiple mirrors and retries.
 
@@ -110,23 +112,27 @@ MultiViewer + OSM + Esri ─► geo ──┐
 **Patterns:** Stream Processing, Stateful Processing, Dead Letter Queue, Pipes & Filters, Handshake.
 
 ## ollama / ollama-pull
-**What.** Ollama runs the LLM on the GPU (default `qwen3:4b-instruct`); `ollama-pull` downloads the model on first start.
+**What.** Ollama runs the LLM on the GPU (`MODEL`, default `gemma4:e4b`, 6.6 GB); `ollama-pull` downloads the model on first start. Together with Chatterbox the stack uses about 10 GB of a 12 GB GPU.
 
-**Why.** The requirement was a fully local AI. They live in `docker-compose.gpu.yml`, the override that holds everything using the GPU (including the Chatterbox voice): the base file runs on any PC, and without the LLM the system still works in template mode.
+**Why.** The requirement was a fully local AI. They live in `docker-compose.gpu.yml`, the override that holds everything using the GPU (including the Chatterbox voice): the base file runs on any PC, and without the override the circuit breaker stays open (templates). `gemma4:e4b` was chosen with a benchmark on this project's prompts against `qwen3:4b-instruct`, `qwen3.5:4b` and `qwen3.5:9b` (README, "Model choice"): the best Italian and the most faithful to the data at about 0.5 s per line.
 
 ## commentator
 **What.**
-1. Listens to events and insights and keeps a materialized view of the current race. It reads `f1.session` to its end first, keeps only the current session (dropping messages older than its latest `session_start`), resets the view at every `session_start` and tags its outputs with the session.
-2. Every few seconds picks the most important events (race control > overtake > battle > pit stop…).
-3. Composes the Italian commentary and publishes it on `f1.commentary`. By default it uses template sentences, also translating the most common race-control messages (penalties, track limits, safety car…). With `COMMENTARY_LLM=true` the LLM rephrases it.
+1. Listens to events and insights and keeps a materialized view of the current race. It reads `f1.session` to its end first, keeps only the current session (dropping messages older than its latest `session_start`) and narrates only new events.
+2. Picks the most important events (race control > overtake > battle > pit stop…), dropping repeats of the same type and driver.
+3. Composes the Italian commentary and publishes it on `f1.commentary`:
+   - **Template mode** (default): sentences from templates, joined, at a fixed rhythm (`COMMENTARY_EVERY`); common race-control messages are translated (penalties, track limits, safety car…). A stop longer than 2 minutes (red flag) is told in minutes, not seconds.
+   - **LLM mode** (`COMMENTARY_LLM=true`): events pile up while the previous line is being spoken; the `Speaker` learns from `f1.audio` (the tts publishes each audio with its duration) when the voice will be free and, shortly before, the LLM summarizes up to `COMMENTARY_BATCH` distinct events in 1-2 short sentences. The LLM also sees the last four lines (to continue them, not repeat them), the standings are only context, positions are written as P7. The line is then synthesized while the previous one is still being said, so the voice never waits and never lags.
+   - An event is narrated once; a line nearly equal to a recent one (difflib ratio ≥ 0.75) is dropped, because the small model tends to answer the same thing twice.
 4. Announces lights out (e.g. "Semaforo verde a Monaco, si parte!") at `race_start` and the podium ("Bandiera a scacchi! Vince X davanti a Y e Z.") at `session_end`.
 
 **Why.**
-- **Throttling:** at 5x more events arrive than the LLM can narrate.
+- **Pacing:** at 5x more events arrive than any voice can read; instead of dropping lines it summarizes what piled up, which also makes the commentary less mechanical.
 - **Circuit breaker:** if Ollama does not respond, it switches to template sentences and retries after 30 s.
 - It rebuilds state by re-reading Kafka from the beginning, but narrates only new events.
+- LLM replies are cleaned of reasoning blocks and markdown (gemma likes `**bold**`).
 
-**Patterns:** Circuit Breaker + Fallback, Throttling, Materialized View, Event Sourcing.
+**Patterns:** Circuit Breaker + Fallback, Backpressure / pacing, Throttling, Materialized View, Event Sourcing.
 
 ## engineer
 **What.** Same image as the commentator, with `ROLE=engineer` and the same session handling. It answers questions arriving on `f1.questions` with a **tool-calling agent**: the LLM calls functions such as `get_driver`, `compare_drivers` and `strategy_alerts`, which read the live state. The answer goes to `f1.answers` with the same `correlation_id`. Without the LLM it still answers, recognizing drivers and keywords such as "undercut" or "gomme" in the question.
@@ -138,16 +144,19 @@ MultiViewer + OSM + Esri ─► geo ──┐
 **Patterns:** Request-Reply over messaging, Competing Consumers, Tool-using agent.
 
 ## tts
-**What.** Listens to `f1.commentary` (no session filter: the commentator already speaks only about the current race), synthesizes the sentence into a wav, serves it over HTTP and publishes the URL on `f1.audio`. The UI plays it if the user enables the voice, overlaying exactly the text being spoken. It has two interchangeable engines:
+**What.** Listens to `f1.commentary` (no session filter: the commentator already speaks only about the current race), synthesizes the sentence into a wav, serves it over HTTP and publishes it on `f1.audio` with the URL, the text and the **duration** (used by the commentator to pace the next line). Two interchangeable engines:
 - **Piper** (CPU, default): Italian voice plus an English voice;
-- **Chatterbox Multilingual** (GPU, with `-GPU`): natural voice, adjustable commentator tone, optional cloning of a reference voice.
+- **Chatterbox Multilingual** (GPU, with `-GPU`): natural voice, tone set by `TTS_EXAGGERATION` (0.7), cloning of a reference voice: `voices/telecronista.wav` or any other `.wav` in `voices/`, looked up on every line so a new file is used without restarting. The reference is embedded once, not on every line; a warm-up sentence is synthesized at start (before `tts ready`) so the first real line is not slow.
 
-Text is split into Italian/English segments: race-control messages left in English are read with English pronunciation.
+Text is split into Italian/English segments (race-control messages left in English are read with English pronunciation) and the Italian is prepared for speech (`speakable`):
+- acronyms and English terms are respelled (`PRONUNCIATION`: DRS → "dierresse", VSC → "viesseci", undercut, safety car…); positions P7 → "pi sette";
+- every number is spelled out in Italian (`num2words`): "2377.5s" → "duemilatrecentosettantasette virgola cinque secondi", lap times as minutes and seconds. The on-screen text is unchanged.
 
 **Why.**
 - It gives the commentary a voice even without GPU and without LLM.
-- **Latest-wins:** if several sentences arrive while it is synthesizing, it reads only the most recent, so the voice never lags behind the race.
+- **Latest-wins:** if several sentences arrive while it is synthesizing, it reads only the most recent, so the voice never lags behind the race (with LLM commentary at most one is in flight).
 - It is a consumer added without modifying any other service: concrete proof of Kafka's decoupling.
+- Chatterbox needs `setuptools<81` (its watermarker imports `pkg_resources`) and downloads a tokenizer model from GitHub at start, cached in the `pkuseg` volume.
 
 **Patterns:** Strategy (TTS engine), Independent consumer, Latest-wins (load shedding), Dead Letter Queue.
 
@@ -164,14 +173,15 @@ Text is split into Italian/English segments: race-control messages left in Engli
 **Patterns:** CQRS (read model).
 
 ## kibana / kibana-setup
-**What.** Kibana (port 5601) for exploring data; `kibana-setup` creates one data view per topic over its daily indices (`f1-<topic>-*`), with the race time `date` as time field.
+**What.** Kibana (port 5601) for exploring data; `kibana-setup` creates one data view per topic over its daily indices (`f1-<topic>-*`) with **`@timestamp` (arrival time)** as time field, imports `kibana-objects.ndjson` (saved searches and the dashboard **PitWall AI: live**: commentary, events, race control, Spark strategy per driver, DLQ, plus a legend) and makes Kibana open on it with "Last 15 minutes" and a 5 s refresh. `date` inside each row is the race time (2024): used as time field, a range of "now" would show nothing.
 
-**Why.** It enables ad hoc analysis (stints, aggregated telemetry, penalties) without writing code.
+**Why.** It enables ad hoc analysis (stints, aggregated telemetry, penalties) without writing code. Rebuild the setup with `docker compose run --rm kibana-setup`.
 
 ## gateway + UI
 **What.** A **Bun** server that:
 - consumes Kafka and keeps one in-memory view per session (the last 3), sent as a snapshot to every new browser. It reads `f1.session` to its end before the main consumer starts, and drops messages older than the latest `session_start` of the same session (a previous lap of the playlist);
-- tracks the race lifecycle: the snapshot includes `lifecycle` (session, phase `idle`/`prestart`/`racing`/`finished`, race card, start time, results, next race and its time, `serverNow` for clock-skew correction). A new snapshot is broadcast at `session_start`, a `lifecycle` message on the other events;
+- exposes `GET /ui` (number of connected browsers, never behind auth): the replayer's start gate;
+- tracks the race lifecycle (`session_start`, `countdown`, `race_start`, `session_end`): the snapshot, which also carries the last known position of every driver, includes `lifecycle` (session, phase `idle`/`prestart`/`racing`/`finished`, race card, start time, results, next race and its time, `serverNow` for clock-skew correction). A new snapshot is broadcast at `session_start`, a `lifecycle` message on the other events;
 - streams the fallback circuit trace (topic `track`, every 2 s while it grows), not only in the initial snapshot;
 - streams updates over WebSocket. For positions, telemetry and ghost it sends only the latest value per driver, every 200 ms (conflation);
 - computes the **ghost lap and live delta** (`ghost.ts`);
@@ -181,12 +191,14 @@ Text is split into Italian/English segments: race-control messages left in Engli
 - serves the built React UI.
 
 The UI (React + three.js) offers:
-- the race lifecycle screens (`RaceScreens.tsx`): race card (GP and year, circuit and country, local date and time, weather, laps) with countdown; big F1 start lights (one per second in the last 5 s, all out with "Via!"); a waving chequered flag; then the winner screen in place of the map (winner, team, P2/P3, fastest lap, next race card, "Si parte tra N s"). The header shows place, local date and time and a weather chip. Timers use the gateway's `serverNow`; a page opened mid-race does not replay the start or finish animations;
+- the race lifecycle screens (`RaceScreens.tsx`): "preparing" until the countdown is announced, then race card (GP and year, circuit and country, local date and time, weather, laps) with countdown; big F1 start lights (one per second in the last 5 s, all out with "Via!"); a waving chequered flag; then the winner screen in place of the map (winner, team, P2/P3, fastest lap, next race card, "Si parte tra N s"). The header shows place, local date and time and a weather chip. Timers use the gateway's `serverNow`; a page opened mid-race does not replay the start or finish animations;
 - pit-wall style standings, with the "predicted finish" view;
 - the georeferenced 3D map or a 2D map (drawn from geo's circuit outline, with the gateway trace as fallback); the scene is refetched when the session changes;
-- an automatic camera director (chase, onboard, trackside, helicopter, tracking shot);
+- an automatic camera director (chase, onboard, trackside, helicopter, tracking shot); cars follow the slope (pitch on climbs, roll on cross slopes) and rest on the asphalt;
+- a 3D world whose road is level across and whose terrain is shaped around it (no road tilted into a hillside), with two graphics presets: *Alta* (shadows, 384² terrain, asphalt texture, guard rails, light poles that glow at dusk, mixed trees with trunks) and *Leggera* (automatic on weak clients);
+- everything of a race (cars, teams, selected driver, lap chart) is dropped when the next race starts;
 - the onboard HUD, the best-lap ghost, battle lines and the "Box now?" simulator;
-- the real sun position, rain, the commentary overlay with voice and the chat with the pit wall.
+- the real sun position, rain, the commentary overlay with voice (lines queue behind the one being spoken, played at `VOICE_RATE` 1.15) and the chat with the pit wall.
 
 **Why.**
 - The browser has a single counterpart and never sees Kafka or internal services.
@@ -204,4 +216,5 @@ The UI (React + three.js) offers:
 - **Best-lap ghost and live delta** computed in streaming.
 - **Real astronomical sun** for the race location and time.
 - **An endless TV-style broadcast:** race card, start lights, chequered flag, winner screen and the next race, with no service restarted.
-- **Italian commentary and race engineer** with local AI, a voice, and a fallback that works even without a GPU.
+- **Italian commentary and race engineer** with local AI, a cloneable voice, LLM commentary paced by the voice, and a fallback that works even without a GPU.
+- **Nobody joins a race in progress:** the system prepares everything first and starts the race when a browser is on the UI.

@@ -14,7 +14,7 @@ Run the stack (Docker Desktop required; `.sh` twins exist for every `.ps1`):
 .\replay.ps1           # restart playlist, wipes Kafka/checkpoints/ES (-Speed, -StartAt, -Session "k1,k2", -List)
 .\stop.ps1             # stop + reset race state (keeps ./data cache and the Ollama model)
 ```
-Config is `.env` (copy from `.env.example`; `RACES`, `SPEED`, `PRE_START`, `INTERMISSION`, `MODEL`, `BASIC_AUTH`, ...). UI at http://localhost:3000, Kafka UI :8080, Kibana :5601.
+`start.ps1` returns only when everything is up (containers healthy, `tts ready`, 3D scenes built) and then opens the browser; the replayer holds the race until a UI is connected (`WAIT_UI`). Config is `.env` (copy from `.env.example`, which lists every variable with its default). UI at http://localhost:3000, Kafka UI :8080, Kibana :5601 (opens on the dashboard "PitWall AI: live"). To wipe everything: `docker compose -f docker-compose.yml -f docker-compose.gpu.yml down -v --remove-orphans`, `docker rmi` the images, `docker builder prune -a`.
 
 Tests (no Docker needed). Python services use pytest via the uv `test` group (`tests/` in each service):
 ```bash
@@ -23,7 +23,7 @@ cd services/commentator && uv run --group test pytest
 cd services/spark-stream && uv run --group test pytest
 cd services/geo && uv run --group test pytest
 cd services/tts && uv run --group test pytest
-cd services/web          && bun test            # strategy, sun, race card; single file: bun test src/sun.test.ts
+cd services/web          && bun test            # strategy, sun, race card, ground, car tilt; single file: bun test src/sun.test.ts
 cd services/gateway      && bun test            # ghost lap
 cd services/web && bun install && bun run dev   # UI hot reload against the gateway in Docker
 ```
@@ -32,11 +32,12 @@ Git Bash on Windows: prefix `docker compose exec` commands that use absolute pat
 ## Architecture (the non-obvious parts)
 
 - **No service calls another directly; everything goes through Kafka** (`f1.*` topics, created explicitly in `services/setup/topics.sh`). The only HTTP paths are browser → `gateway` (BFF, also proxies `geo` and `tts`) and `/api/ask` (request-reply over `f1.questions`/`f1.answers` with a correlation id).
-- **Race lifecycle on `f1.session`** (single partition = total order): `session_start` → `processor_ready` (Spark handshake; replayer waits up to 150 s) → `race_start` → `session_end`. Services are never restarted between races; each resets its in-memory view on `session_start`. Spark restarts its queries with a fresh checkpoint per session. Consumers drop messages older than the latest `session_start` of the same session (stale previous loop). Any new consumer must follow this protocol.
+- **Race lifecycle on `f1.session`** (single partition = total order): `session_start` (no start time: UI says "preparing") → `processor_ready` (Spark handshake; replayer waits up to 150 s) → grid positions → `countdown` (`start_in` = `PRE_START`) → `race_start` → `session_end`. Everything slow happens before `countdown`; before each `session_start` the replayer waits for a UI (`GET /ui` on the gateway). Services are never restarted between races; each resets its in-memory view on `session_start`. Spark restarts its queries with a fresh checkpoint per session. Consumers drop messages older than the latest `session_start` of the same session (stale previous loop). Any new consumer must follow this protocol.
 - **State is rebuilt by re-reading topics** (event sourcing): `commentator`/`engineer` (`tools.STATE`) and `gateway` (`view`) are in-memory materialized views; historical queries go to Elasticsearch via Logstash (`services/logstash/pipeline/kafka-to-es.conf`).
 - **Adapter/ACL in `services/replayer/main.py` `timing_events()`**: OpenF1 `date` is remapped to when data is *known* (lap end); `"+1 LAP"` → `null`. The replayer k-way merges all sources (`heapq.merge`) and caches downloads in `./data/<session>/` (jsonl.gz).
 - **Spark logic split**: `services/spark-stream/job.py` = streaming queries; `strategy.py` = pure, testable logic (gaps, degradation, undercut, pit %, battles). The UI mirrors some of it in `services/web/src/strategy.ts`.
-- **commentator image has two roles** (`ROLE=engineer` for tool-calling Q&A, default for commentary). Commentary is template-based unless `COMMENTARY_LLM=true`; a circuit breaker falls back to templates when Ollama is down, so the pipeline must work with no LLM.
-- **`geo`** georeferences each circuit to the map (FFT + ICP) and builds the 3D scene (satellite, terrain, `buildings.glb`, trees, corner names), cached per session. Heavy geometry is server-side; the client only uploads it (`web/src/scene3d.ts`, `Track3D.tsx`). The UI has Alta/Leggera graphics presets.
+- **commentator image has two roles** (`ROLE=engineer` for tool-calling Q&A, default for commentary). Commentary is template-based unless `COMMENTARY_LLM=true`; a circuit breaker falls back to templates when Ollama is down, so the pipeline must work with no LLM. In LLM mode the `Speaker` class paces lines by the voice: the tts publishes each audio on `f1.audio` with its `duration`, events pile up while it speaks and the LLM summarizes them (repeats are dropped). `MODEL` is `gemma4:e4b` (benchmarked, see README).
+- **`tts`** respells acronyms/English terms and spells numbers out in Italian before synthesis (`speakable`, `PRONUNCIATION`), clones any `.wav` in `voices/` (hot-reloaded). `VOICE_RATE` must match between `web/src/App.tsx` and `.env`.
+- **`geo`** georeferences each circuit to the map (FFT + ICP) and builds the 3D scene (satellite, terrain, `buildings.glb`, trees, corner names), cached per session. Heavy geometry is server-side; the client only uploads it (`web/src/scene3d.ts`, `Track3D.tsx`). The UI has Alta/Leggera graphics presets. Ground height is interpolated on the rendered triangles (client `ground()` = `geo.height_at`); `ground()` also levels the road across and shapes the terrain around it, so anything placed on the ground must use `g.height`/`at()`, never raw terrain heights. Per-race UI state (cars, selection, lap chart) must be reset on `session` change.
 - **Gateway** conflates telemetry (latest position per driver, every 200 ms), computes ghost lap/delta (`ghost.ts`), supports `BASIC_AUTH` on HTTP and WebSocket. Its Dockerfile is multi-stage and builds the `web` UI.
 - Compose: `docker-compose.yml` runs anywhere; `docker-compose.gpu.yml` is an override containing only the GPU delta (Ollama, model pull, Chatterbox).

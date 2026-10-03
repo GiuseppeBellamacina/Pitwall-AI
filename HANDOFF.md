@@ -1,19 +1,21 @@
 # HANDOFF — PitWall AI
 
-Status as of **2026-10-02**. For architecture, startup and demo see [README.md](README.md); for each service's role see [SERVICES.md](SERVICES.md). This file only covers status, decisions and remaining work.
+Status as of **2026-10-03**. For architecture, startup and demo see [README.md](README.md); for each service's role see [SERVICES.md](SERVICES.md). This file only covers status, decisions and remaining work.
 
 The end-user UI, live commentary, voice and race-engineer answers are intentionally in Italian; developer-facing text is in English. The full Italian technical documentation is in `docs/docs.tex` (compiled: `docs/docs.pdf`; rebuild with `pdflatex docs.tex` twice, for the table of contents).
 
-## Status: iteration 4 done, everything working and verified end-to-end (no LLM on this PC)
+## Status: iteration 5 done; full stack (GPU, LLM, Chatterbox) verified end-to-end on the RTX 4070 SUPER PC
+
+The table below was written at iteration 4; iteration 5 (section below) changed the lifecycle, the AI stack and the UI, and all tests are now pytest/bun (no more `--selftest`).
 
 | Component | Status | How it was verified |
 |---|---|---|
-| replayer | ✅ | Playlist `RACES=9590,9515,9523` (Monza, Imola, Monaco 2024) cached in `data/`, looped with the `f1.session` lifecycle. Selftest ok. |
+| replayer | ✅ | Playlist `RACES=9590,9515,9523` (Monza, Imola, Monaco 2024) cached in `data/`, looped with the `f1.session` lifecycle. `pytest` ok. |
 | Kafka, kafka-init, kafka-ui | ✅ | 15 topics (including `f1.audio` and the control topic `f1.session`, 1 partition). `f1.drivers` is compacted. Retention configs applied (1 h on location/telemetry/agg, 1 day on the rest). |
-| spark-stream | ✅ | Insights and events, including `battle` (DRS range). Queries restarted per session with a fresh checkpoint and `processor_ready` handshake. `strategy.py` selftest ok (now also constant tyre age). |
-| geo | ✅ | Monaco 1.4 m (fallback on public roads), Monza 2.1 m, Imola 1.9 m. Monza: scale 0.0998 m per unit, 11 OSM-named corners, 3379 buildings, 45 woods. Laps from the data (Monaco 78, Monza 53, Imola 63). ICP selftest ok. |
-| commentator and engineer | ✅ | Template mode, Ollama off. Follow the session switch on the loop. Selftest ok (including the lights-out and podium lines). |
-| tts | ✅ | A 612 KB wav generated from real commentary and served by `/api/audio`. Selftest with real synthesis in the build. |
+| spark-stream | ✅ | Insights and events, including `battle` (DRS range). Queries restarted per session with a fresh checkpoint and `processor_ready` handshake. `strategy.py` tests ok (now also constant tyre age). |
+| geo | ✅ | Monaco 1.4 m (fallback on public roads), Monza 2.1 m, Imola 1.9 m. Monza: scale 0.0998 m per unit, 11 OSM-named corners, 3379 buildings, 45 woods. Laps from the data (Monaco 78, Monza 53, Imola 63). ICP tests ok. |
+| commentator and engineer | ✅ | Template mode, Ollama off. Follow the session switch on the loop. Tests ok (including the lights-out and podium lines). |
+| tts | ✅ | A 612 KB wav generated from real commentary and served by `/api/audio`. Tests ok. |
 | gateway | ✅ | Per-session views and lifecycle, ghost and delta (`bun test` ok), conflated telemetry, proxy to geo and tts. |
 | UI | ✅ | Screenshots checked: desktop 1440×900, mobile 412 px, follow, onboard, helicopter, 3D with satellite. Plus `bun test` (8 tests: strategy, sun, race card). |
 | Logstash → ES → Kibana | ✅ (partial) | Daily indices with the `f1-retention` ILM policy attached, data views `f1-<topic>-*` created. **Kibana dashboards are missing.** |
@@ -41,12 +43,8 @@ The end-user UI, live commentary, voice and race-engineer answers are intentiona
 - **Track change:** automatic. Imola (9515) verified: 1.9 m error, 63 laps, named corners. `replay.ps1 -List` lists races.
 - **Scripts:** the `-GPU` flag (Ollama plus Chatterbox) replaces `-AI`.
 
-### To try on the home PC (RTX 4070 Super)
-1. Install Docker Desktop (with WSL2 GPU support), clone the repo and copy the `data/` folder from the laptop, saving downloads and avoiding the OpenF1 block during live sessions.
-2. `.\start.ps1 -GPU`. The first time Chatterbox downloads its weights (~2 GB) into the `hf-cache` volume, and Ollama pulls `MODEL` (set `qwen3:8b` in `.env`).
-3. Listen to the voice. For a different timbre, add `voices/telecronista.wav` (10 seconds). If it is too emphatic or too flat, set `TTS_EXAGGERATION` in `.env` (0.3–0.9).
-4. Check that `qwen3:8b` honors `think=false`: the engineer should answer in a few seconds. If it thinks too long, go back to `qwen3:4b-instruct`.
-5. Access from the laptop: Tailscale on both PCs, then `http://<home-pc>:3000` (see README).
+### Home PC (RTX 4070 Super): done in iteration 5
+Tried and verified on the 12 GB PC with `.\start.ps1 -GPU`: Chatterbox weights (~2 GB, `hf-cache` volume) and `MODEL=gemma4:e4b` (~6.6 GB) are downloaded on the first start; `qwen3:8b` was never used (see iteration 5 for the model benchmark). Voice: any `.wav` in `voices/`; tone `TTS_EXAGGERATION` (default 0.7). Access from another PC: Tailscale on both, then `http://<home-pc>.<tailnet>.ts.net:3000` (mind the `:`, and Windows Firewall: allow TCP 3000 on the Tailscale interface if it does not open).
 
 ## Remote server setup (2026-10-02)
 
@@ -93,8 +91,9 @@ Goal: a TV-style endless broadcast. Races play one after the other with race car
 
   | Event | From | Content |
   |---|---|---|
-  | `session_start` | replayer | Session key, race card (meeting and official name, circuit, place, country, lights-out UTC, GMT offset, laps, year, weather at the start), `start_in`. |
+  | `session_start` | replayer | Session key, race card (meeting and official name, circuit, place, country, lights-out UTC, GMT offset, laps, year, weather at the start). Since iteration 5 it carries **no** `start_in`: see `countdown`. |
   | `processor_ready` | spark-stream | Queries restarted for the session and the grid computed. The replayer waits up to 150 s (cold Spark: about 100 s). |
+  | `countdown` | replayer | (iteration 5) `start_in` = `PRE_START`: sent once Spark is ready and the grid positions are published. |
   | `race_start` | replayer | Lights out. |
   | `session_end` | replayer | Final classification (from the last positions), fastest lap, next race card, `next_in`. |
 
@@ -117,9 +116,39 @@ End to end at `SPEED=40`, `PRE_START=15`, `INTERMISSION=20`: Monaco → Monza �
 - **Cold-start Spark:** on the very first race after `start.ps1` the first batch still lands ~24 s after lights out (JVM warm-up); later races are ready before the start.
 - **Cool-down commentary:** the replay stops 2 minutes of race time after the flag, so the commentary may narrate a few post-flag position changes during that window.
 
+## Iteration 5: complete stack on the GPU PC (2026-10-03)
+
+Done on the RTX 4070 SUPER PC (12 GB), all verified by logs, tests and API checks (not by eye: no browser was available).
+
+**Start-up and lifecycle**
+- `start.ps1` waits for **everything** (containers healthy, init jobs done, gateway, `tts ready`, 3D scene of every race) and only then opens the browser. `start.sh` does not yet (TODO).
+- **Gate:** the replayer waits for a connected UI (`WAIT_UI`, gateway `GET /ui`) before each `session_start`, and again right before `race_start`.
+- **Countdown after readiness:** `session_start` has no start time ("preparing" in the UI); after `processor_ready` the replayer publishes the grid positions and a new `countdown` event (`PRE_START` = 30 s). The cold Spark warm-up no longer eats the countdown.
+- Playlist order: Monza, Imola, Monaco. `.env.example` lists every variable with its default (`WAIT_UI`, `LLM_TIMEOUT`, `COMMENTARY_BATCH`, `VOICE_RATE`, `TTS_EXAGGERATION=0.7`...).
+- Gateway snapshot includes the last position per driver (a client joining during a data gap, e.g. a red flag, still sees the cars).
+
+**AI and voice**
+- `MODEL=gemma4:e4b` (benchmark in the README); markdown stripped from LLM replies.
+- **LLM commentary paced by the voice:** `Speaker` in `commentator/main.py`, fed by `f1.audio` (the tts now publishes `duration`). Events pile up while the voice speaks; the LLM summarizes up to `COMMENTARY_BATCH` of them; the next line is prepared shortly before the voice ends. Repeats are dropped (events narrated once, difflib similarity against the last 4 lines, last lines given to the prompt, random seed, repetition penalty).
+- **TTS:** Chatterbox crashed with `setuptools>=81` (`pkg_resources`): pinned `<81`. Pronunciation table (`PRONUNCIATION`), numbers spelled out with `num2words` (the raw "2377.5s" was misread; it was a real 40-minute red-flag stop at Monaco, now told as "fermo in pit lane da 40 minuti"), P7 → "pi sette", DRS → "dierresse". Reference voice: `voices/telecronista.wav` or any `.wav`, hot-reloaded; embedded once per file, warm-up at start. `pkuseg` volume caches the tokenizer model downloaded from GitHub at each start.
+- UI plays the voice at `VOICE_RATE` 1.15 with a queue of one instead of interrupting.
+
+**3D and UI**
+- Terrain height on the rendered triangles (client `ground()` and `geo.height_at` agree). Road is level across; the terrain around it is shaped to the road profile (`ground()` blends toward the smoothed centre-line height, 9 m flat + 25 m fade) and the terrain mesh is finer (384² / 192²).
+- Buildings: base on the lowest footprint ground (-2 m), extruded to cover the slope, overlapping footprints merged.
+- Cars rest 0.4 m above the ground (the ribbon is 0.3 m up), pitch and roll follow the slope (`tilt`).
+- Alta preset: asphalt texture, guard rails, light poles (glow at dusk), mixed trees with trunks; Leggera: minimal.
+- UI resets everything of a race at the next one (cars, selected driver, lap chart); it did not before.
+
+**Tests and tooling**
+- Python: `tests/` with pytest in the uv `test` group in each service (no more `--selftest`); `uv run --group test pytest`. Web/gateway: `bun test` (11 + 2).
+- Kibana: data views on `@timestamp`; dashboard **PitWall AI: live** from `services/setup/kibana-objects.ndjson`. Before, the data views used the 2024 race time, so Kibana showed nothing in its default range.
+- Everything was wiped at the end of the session (containers, volumes with the models, images, build cache, `data/`, `.venv`, `node_modules`): the next start downloads and builds it all from scratch (first start: models ~9 GB, OpenF1 races ~2 min each, 3D scenes ~6 min each).
+- A `nul` file created by a stray redirect on Windows broke `git add`; check for reserved names if git refuses to index a file.
+
 ## Decisions (and why)
 - **Replay instead of live:** OpenF1 live is paid. Hooking it up only needs another adapter writing to the same topics.
-- **`qwen3:4b-instruct` model** on a 4 GB GPU. `qwen3:4b` became a *thinking* model and generates thousands of tokens; `llama3.2:3b` makes up facts. With more VRAM: `qwen3:8b`.
+- **Model `gemma4:e4b`** (iteration 5, after a benchmark on this project's prompts, see README "Model choice"). History: `qwen3:4b-instruct` on a 4 GB GPU (`qwen3:4b` became a *thinking* model and generates thousands of tokens; `llama3.2:3b` makes up facts). On the 12 GB PC `qwen3.5:4b/9b` were slower or less faithful (they invent facts), `gemma4:e4b` follows the data and writes the best Italian at ~0.5 s per line.
 - **Kafka 3.9, not 4.x**, for kafkajs compatibility.
 - **Two-stage georeferencing.**
   - A global search with FFT correlation over every rotation avoids local minima: OSM raceways also include ovals and other layouts.
@@ -130,8 +159,8 @@ End to end at `SPEED=40`, `PRE_START=15`, `INTERMISSION=20`: Monaco → Monza �
 - **Esri World Imagery for satellite.** Chosen by the user; attribution is shown in the UI. Licensing for the offline cache is a gray area: review it for public use.
 - **Heuristics marked `ponytail:`:** pit probability, undercut, predicted finish (linear model, degradation capped at 3 s).
 
-## No-LLM mode (currently active)
-`docker compose up -d` uses only the base file, without Ollama. Commentary is template-based (and the voice still reads it); the engineer answers with `prompts.offline_answer()`. On the GPU PC: `.\start.ps1 -GPU`, which adds `docker-compose.gpu.yml` (Ollama, `ollama-pull` and the Chatterbox voice). To make it that machine's default, add to its `.env`: `COMPOSE_FILE=docker-compose.yml;docker-compose.gpu.yml`.
+## No-LLM mode
+`docker compose up -d` uses only the base file, without Ollama. Commentary is template-based (and the voice still reads it); the engineer answers with `prompts.offline_answer()`. On the GPU PC: `.\start.ps1 -GPU`, which adds `docker-compose.gpu.yml` (Ollama, `ollama-pull` and the Chatterbox voice). To make it that machine's default, add to its `.env`: `COMPOSE_FILE=docker-compose.yml;docker-compose.gpu.yml`. The GPU PC runs with `COMMENTARY_LLM=true` in its local `.env` (the shipped default is `false`).
 
 ## Known issues / caveats
 1. **OpenF1 during live sessions** blocks all unauthenticated requests, history included. Sessions already in `data/` work; a new session must be downloaded outside race hours.
@@ -143,14 +172,15 @@ End to end at `SPEED=40`, `PRE_START=15`, `INTERMISSION=20`: Monaco → Monza �
 7. **Automated screenshots:** with Bun, headless Edge startup times out; with Node it works (`playwright-core`, `channel: "msedge"`).
 
 ## TODO (by priority)
-1. **Test everything with the LLM on the powerful PC** (`.\start.ps1 -GPU`), especially the camera director with voice and the engineer's answers.
-2. **Kibana dashboards:** create them from the data views, export to `services/kibana/dashboards.ndjson` and import them in `services/setup/kibana.sh`.
-3. **Optional:**
+1. **Look at the 3D scene by eye** (no browser was available in the iteration 5 session): road leveling and terrain shaping on Monaco, building bases, car tilt, Alta/Leggera presets, and what "Strade strane" on Monaco referred to.
+2. **Kibana charts:** the dashboard has streams (saved searches) only; add Lens charts (tyre degradation per driver, pace per lap).
+3. **Port the start gate waits to `start.sh`** (it lacks the readiness checks and the browser opening that `start.ps1` has).
+4. **Optional:**
    - Telegram bot (`/follow`, `/ask` on the same request-reply);
    - team-radio transcription with faster-whisper on CPU;
    - MLlib model for pit probability;
    - session selector in the UI (the gateway already keeps the last 3 sessions);
-   - warm up Spark at startup to remove the cold-start delay on the first race.
+   - a larger LLM for commentary only if VRAM allows (the 4B-class model still invents small details).
 
 ## Key files
 - `services/replayer/main.py`: `Conductor.run()` (race lifecycle), `race_window()`, `race_card()`, `final_results()`.
@@ -162,4 +192,6 @@ End to end at `SPEED=40`, `PRE_START=15`, `INTERMISSION=20`: Monaco → Monza �
 - `services/web/src/Track3D.tsx`: render loop, camera director, sun, ghost, battles.
 - `services/web/src/strategy.ts`: `pitSim`, `battles`, `predictedOrder`, `neutralization`.
 - `services/gateway/ghost.ts`: ghost lap and delta.
-- `services/tts/main.py`, `services/spark-stream/strategy.py`, `services/commentator/{main,tools,prompts}.py`.
+- `services/tts/main.py` (`speakable`, `number_words`, `reference_voice`, engines), `services/spark-stream/strategy.py`, `services/commentator/{main,tools,prompts}.py` (`Speaker`, `narrate`, `digest`, `too_similar`).
+- `services/web/src/scene3d.ts`: `ground()` (road-aware height), `tilt()`, `makeTrack`, `makeBarriers`, `makeLamps`, `makeTrees`.
+- `services/setup/kibana.sh` + `kibana-objects.ndjson` (static Kibana saved objects: edit in Kibana and re-export, or edit the file).
