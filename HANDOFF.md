@@ -8,7 +8,7 @@ The end-user UI, live commentary, voice and race-engineer answers are intentiona
 
 | Component | Status | How it was verified |
 |---|---|---|
-| replayer | ✅ | Playlist `RACES=9523,9590,9515` (Monaco, Monza, Imola 2024) cached in `data/`, looped with the `f1.session` lifecycle. Selftest ok. |
+| replayer | ✅ | Playlist `RACES=9590,9515,9523` (Monza, Imola, Monaco 2024) cached in `data/`, looped with the `f1.session` lifecycle. Selftest ok. |
 | Kafka, kafka-init, kafka-ui | ✅ | 15 topics (including `f1.audio` and the control topic `f1.session`, 1 partition). `f1.drivers` is compacted. Retention configs applied (1 h on location/telemetry/agg, 1 day on the rest). |
 | spark-stream | ✅ | Insights and events, including `battle` (DRS range). Queries restarted per session with a fresh checkpoint and `processor_ready` handshake. `strategy.py` selftest ok (now also constant tyre age). |
 | geo | ✅ | Monaco 1.4 m (fallback on public roads), Monza 2.1 m, Imola 1.9 m. Monza: scale 0.0998 m per unit, 11 OSM-named corners, 3379 buildings, 45 woods. Laps from the data (Monaco 78, Monza 53, Imola 63). ICP selftest ok. |
@@ -88,7 +88,7 @@ Goal: backend on a server/PC, UI from any other PC, with no heavy work on the cl
 
 Goal: a TV-style endless broadcast. Races play one after the other with race card, start lights, chequered flag and winner screen, and **no service is restarted between races**.
 
-- **Config:** `RACES=9523,9590,9515` (Monaco, Monza, Imola 2024), `PRE_START=30`, `INTERMISSION=45`. `SESSION_KEY` is gone. `replay.ps1 -Session` / `replay.sh --session` now write `RACES` (one key or a comma list). The replayer downloads all races at startup (plus `meeting.json` for the GP name).
+- **Config:** `RACES=9590,9515,9523` (Monza, Imola, Monaco 2024), `PRE_START=30`, `INTERMISSION=45`. `SESSION_KEY` is gone. `replay.ps1 -Session` / `replay.sh --session` now write `RACES` (one key or a comma list). The replayer downloads all races at startup (plus `meeting.json` for the GP name).
 - **Control topic `f1.session`** (1 partition, 1 day), event choreography:
 
   | Event | From | Content |

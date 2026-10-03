@@ -19,8 +19,9 @@ type View = {
   drivers: Record<number, any>; insights: Record<number, any>; commentary: any[]; raceControl: any[]; weather: any;
   track: number[][]; // circuit trace (x, y, z) from the first positions of one driver (fallback when geo has no scene)
   trackDriver: number | null; ghosts: Ghosts;
+  locations: Record<number, any>; // last known position per driver, so a client joining during a data gap (red flag) still sees the cars
 };
-const newView = (): View => ({ drivers: {}, insights: {}, commentary: [], raceControl: [], weather: null, track: [], trackDriver: null, ghosts: new Ghosts() });
+const newView = (): View => ({ drivers: {}, insights: {}, commentary: [], raceControl: [], weather: null, track: [], trackDriver: null, ghosts: new Ghosts(), locations: {} });
 const views = new Map<number, View>();
 
 /** Race lifecycle as seen by the UI: phase, race card, timers (server epoch ms) and results. */
@@ -73,9 +74,10 @@ function lifecycle(e: any, ts: number) {
       startedAt.set(e.session_key, ts);
       const fresh = views.set(e.session_key, newView()).get(e.session_key)!; // a repeated race starts from a clean view
       for (const r of recent) if (r.v.session_key === e.session_key && r.ts >= ts) apply(r.topic, r.v, fresh, false);
-      life = { session: e.session_key, phase: "prestart", card: e.card, startAt: ts + e.start_in * 1000 };
+      life = { session: e.session_key, phase: "prestart", card: e.card, startAt: e.start_in != null ? ts + e.start_in * 1000 : undefined };
       sentTrack = 0;
       return true;
+    case "countdown": life = { ...life, startAt: ts + e.start_in * 1000 }; return true; // sent once the processor is ready
     case "race_start": life = { ...life, phase: "racing" }; return true;
     case "session_end":
       life = { ...life, phase: "finished", results: { classification: e.classification, fastest_lap: e.fastest_lap }, next: e.next, nextAt: ts + e.next_in * 1000 };
@@ -105,6 +107,7 @@ function apply(topic: string, v: any, view: View, current: boolean) {
     case "f1.telemetry": if (current) telemetry.set(v.driver_number, v); return false;
     case "f1.location":
       view.ghosts.addLocation(v.driver_number, Date.parse(v.date), v.x, v.y);
+      view.locations[v.driver_number] = v;
       view.trackDriver ??= v.driver_number;
       if (v.driver_number === view.trackDriver && view.track.length < 1500) view.track.push([v.x, v.y, v.z]);
       if (current) locations.set(v.driver_number, v);

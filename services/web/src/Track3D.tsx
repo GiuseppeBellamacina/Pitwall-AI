@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { Driver, Insight, Loc, Scene } from "./live";
-import { at, CAR_SCALE, ground, nearestIndex, TYRE_COLOR, loadBuildings, makeBarriers, makeBoards, makeCar, makeLamps, makeGantry, makeKerbs, makeRain, makeStands, makeTerrain, makeTrack, makeTrees, makeWater, type Ground } from "./scene3d";
+import { at, tilt, CAR_SCALE, ground, nearestIndex, TYRE_COLOR, loadBuildings, makeBarriers, makeBoards, makeCar, makeLamps, makeGantry, makeKerbs, makeRain, makeStands, makeTerrain, makeTrack, makeTrees, makeWater, type Ground } from "./scene3d";
 import type { Battle } from "./strategy";
 import { sunPosition } from "./sun";
 
@@ -11,7 +11,7 @@ type Props = {
   insights: Record<number, Insight>; selected: number | null; follow: boolean; onPick?: (n: number) => void;
   weather: { date?: string; rainfall: number } | null; battles: Battle[]; ghost?: { x: number; y: number } | null;
   camMode: CamMode; onShot?: (label: string) => void;
-  quality: Quality;
+  quality: Quality; session: number | null; // a new race: cars of the previous one must go
 };
 /** Camera mode chosen by the user: "auto" runs the camera director. */
 export type CamMode = "auto" | "chase" | "onboard" | "heli";
@@ -19,7 +19,8 @@ type Shot = "chase" | "trackside" | "onboard" | "heli" | "side";
 // Camera director: shots cycled in this order when camMode is "auto".
 const SEQUENCE: Shot[] = ["chase", "trackside", "onboard", "heli", "trackside", "side"];
 const SHOT_LABEL: Record<Shot, string> = { chase: "Inseguimento", trackside: "Camera a bordo pista", onboard: "Onboard", heli: "Elicottero", side: "Carrellata laterale" };
-type Car = { obj: THREE.Group; target: THREE.Vector3; heading: number; last?: Loc; compound?: string };
+const CAR_LIFT = 0.4; // m above the ground height: the asphalt ribbon sits 0.3 m above it, so cars rest on top of the track
+type Car = { sig: string; obj: THREE.Group; target: THREE.Vector3; heading: number; last?: Loc; compound?: string };
 
 const NIGHT = new THREE.Color("#0b1020"), DUSK = new THREE.Color("#d79a6a"), DAY = new THREE.Color("#9cc3e4");
 
@@ -75,6 +76,7 @@ export default function Track3D(props: Props) {
     battleLines.frustumCulled = false;
     scene.add(battleLines);
     let ghostCar: THREE.Group | null = null;
+    let raceSeen: number | null = data.current.session;
     world.current = { scene, camera, controls, g: ground(null), built: "" };
 
     const cars = new Map<number, Car>();
@@ -125,18 +127,26 @@ export default function Track3D(props: Props) {
       prev = now;
       const p = data.current, g = world.current!.g;
 
+      if (p.session !== raceSeen) { // new race: drop every car (other drivers, teams, liveries) and the ghost of the old one
+        raceSeen = p.session;
+        for (const c of cars.values()) scene.remove(c.obj);
+        cars.clear();
+        if (ghostCar) { scene.remove(ghostCar); ghostCar = null; }
+      }
       const leaderNow = Object.values(p.insights).find((i) => i.pos === 1)?.driver_number;
       for (const l of Object.values(p.locations)) {
         let car = cars.get(l.driver_number);
+        const d = p.drivers[l.driver_number], sig = `${d?.team_colour}|${d?.name_acronym}`;
+        if (car && car.sig !== sig) { scene.remove(car.obj); cars.delete(l.driver_number); car = undefined; } // driver data arrived late or changed: rebuild
         if (!car) {
-          car = { obj: makeCar(p.drivers[l.driver_number]), target: new THREE.Vector3(), heading: 0 };
+          car = { sig, obj: makeCar(d), target: new THREE.Vector3(), heading: 0 };
           car.obj.userData.driver = l.driver_number;
           cars.set(l.driver_number, car);
           scene.add(car.obj);
-          car.obj.position.copy(at(g, l.x, l.y));
+          car.obj.position.copy(at(g, l.x, l.y, CAR_LIFT));
         }
         if (car.last !== l) { // new sample: update target and heading
-          const t = at(g, l.x, l.y);
+          const t = at(g, l.x, l.y, CAR_LIFT);
           const d = t.clone().sub(car.target);
           if (d.lengthSq() > 1) car.heading = Math.atan2(d.x, d.z);
           car.target.copy(t);
@@ -144,7 +154,10 @@ export default function Track3D(props: Props) {
         }
         const a = 1 - Math.exp(-dt * 6);
         car.obj.position.lerp(car.target, a);
+        // never below the asphalt: the lerp between two samples can dip under a rising road (ribbon is 0.3 m above the ground)
+        car.obj.position.y = Math.max(car.obj.position.y, g.height(car.obj.position.x / g.S, -car.obj.position.z / g.S) + CAR_LIFT);
         car.obj.rotation.y += Math.atan2(Math.sin(car.heading - car.obj.rotation.y), Math.cos(car.heading - car.obj.rotation.y)) * a;
+        tilt(car.obj, g, a); // follow uphill / downhill (pitch) and cross slope (roll), not just the heading
         const tcam = p.follow && shot === "onboard" && l.driver_number === (p.selected ?? leaderNow); // T-cam above the airbox: hide label, no scaling
         car.obj.scale.setScalar(tcam ? 1 : l.driver_number === p.selected ? 1.5 : 1);
         if (car.obj.userData.label) car.obj.userData.label.visible = !tcam;
@@ -160,10 +173,11 @@ export default function Track3D(props: Props) {
           ghostCar.userData.driver = p.selected;
           scene.add(ghostCar);
         }
-        const t = at(g, p.ghost.x, p.ghost.y, 0.3);
+        const t = at(g, p.ghost.x, p.ghost.y, CAR_LIFT);
         const d = t.clone().sub(ghostCar.position);
         if (d.lengthSq() > 1) ghostCar.rotation.y = Math.atan2(d.x, d.z);
         ghostCar.position.lerp(t, 1 - Math.exp(-dt * 6));
+        tilt(ghostCar, g, 1 - Math.exp(-dt * 6));
       } else if (ghostCar) { scene.remove(ghostCar); ghostCar = null; }
 
       // lines between cars in DRS battles
@@ -198,7 +212,7 @@ export default function Track3D(props: Props) {
         const C = CAR_SCALE;
         switch (shot) {
           case "chase": camPos.copy(car).addScaledVector(fwd, -32 * C).setY(car.y + 12 * C); look.copy(car).addScaledVector(fwd, 12 * C); break;
-          case "onboard": camPos.copy(car).addScaledVector(fwd, 0.15 * C).setY(car.y + 1.45 * C); look.copy(car).addScaledVector(fwd, 30 * C).setY(car.y - 0.2 * C); break;
+          case "onboard": camPos.copy(car).addScaledVector(fwd, 0.15 * C).setY(car.y + 1.45 * C); look.copy(car).addScaledVector(fwd, 30 * C).setY(car.y - 0.2 * C + Math.tan(focus.obj.userData.tilt?.p ?? 0) * 30 * C); break; // the view follows the slope
           case "trackside": camPos.copy(fixed); look.copy(car); break;
           case "heli": { const a = now * 0.00012; camPos.set(car.x + Math.cos(a) * 150, car.y + 120, car.z + Math.sin(a) * 150); look.copy(car); break; }
           case "side": camPos.copy(car).addScaledVector(side, 20 * C).addScaledVector(fwd, -4 * C).setY(car.y + 8 * C); look.copy(car).addScaledVector(fwd, 6 * C); break;

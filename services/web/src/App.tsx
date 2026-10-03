@@ -43,23 +43,33 @@ export default function App() {
   const [voice, setVoice] = useState(false);
   const [cam, setCam] = useState<CamMode>(saved("cam", "auto") as CamMode);
   const [shot, setShot] = useState("");
+  useEffect(() => { setSelected(null); setFollow(false); }, [life.session]); // the next race has other drivers: nothing stays selected
   const player = useRef<HTMLAudioElement | null>(null);
   const [spoken, setSpoken] = useState<string | null>(null);
 
-  // Latest-only playback: a new line interrupts the previous one, and the caption shows what is
-  // being heard so voice and text stay in sync.
+  // A new line waits for the one being spoken (the commentator paces them, so at most one is queued; a newer
+  // one replaces it). The caption shows what is being heard so voice and text stay in sync.
+  const queued = useRef<{ url: string; text: string } | null>(null);
+  const busy = useRef(false); // an audio is being played (set from creation: play() resolves a moment later)
+  const playNext = useRef<() => void>(() => {});
+  playNext.current = () => {
+    const n = queued.current;
+    queued.current = null;
+    busy.current = !!n;
+    if (!n) return;
+    const a = (player.current = new Audio(n.url));
+    a.playbackRate = VOICE_RATE; // pitch is preserved by default: the synthesized voice is a bit slow for live commentary
+    a.onplay = () => setSpoken(n.text);
+    a.onended = a.onerror = () => { setSpoken((t) => (t === n.text ? null : t)); playNext.current(); };
+    a.play().catch(() => { setSpoken(null); playNext.current(); });
+  };
   useEffect(() => {
     if (!voice || !s.audio) return;
-    player.current?.pause();
-    const a = (player.current = new Audio(s.audio.url));
-    a.playbackRate = VOICE_RATE; // pitch is preserved by default: the synthesized voice is a bit slow for live commentary
-    const text = s.audio.text;
-    a.onplay = () => setSpoken(text);
-    a.onended = a.onerror = () => setSpoken((t) => (t === text ? null : t));
-    a.play().catch(() => setSpoken(null));
+    queued.current = { url: s.audio.url, text: s.audio.text };
+    if (!busy.current) playNext.current();
   }, [s.audio, voice]);
   const toggleVoice = () => {
-    if (voice) { player.current?.pause(); setSpoken(null); }
+    if (voice) { queued.current = null; busy.current = false; player.current?.pause(); setSpoken(null); }
     setVoice(!voice);
   };
   const caption = voice ? spoken : s.commentary.at(-1)?.text;
@@ -164,7 +174,7 @@ export default function App() {
             </div>
           )}>
             <Suspense fallback={<div className="map empty stage-msg"><StartLights small /><p>Carico la vista 3D…</p></div>}>
-              <Track3D key={quality} quality={quality} scene={scene} track={s.track} locations={s.locations} drivers={s.drivers} insights={s.insights}
+              <Track3D key={quality} quality={quality} session={life.session} scene={scene} track={s.track} locations={s.locations} drivers={s.drivers} insights={s.insights}
                 selected={selected} follow={follow} onPick={choose} weather={s.weather} battles={duels} camMode={cam} onShot={setShot}
                 ghost={selected != null ? s.ghosts[selected] ?? null : null} />
             </Suspense>
@@ -219,7 +229,7 @@ export default function App() {
         </article>
         <article className="card driver-card">
           {selected != null
-            ? <LapChart driver={selected} info={s.drivers[selected]} insight={s.insights[selected]} />
+            ? <LapChart session={life.session} driver={selected} info={s.drivers[selected]} insight={s.insights[selected]} />
             : <p className="empty">Scegli un pilota in classifica per vedere passo, degrado e giri.</p>}
         </article>
         <Chat />

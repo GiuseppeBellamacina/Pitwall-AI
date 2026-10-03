@@ -30,10 +30,10 @@ EN_WORDS = {"PENALTY", "CAR", "CARS", "TRACK", "LIMITS", "DELETED", "FLAG", "STE
 # before synthesis; edit here to tune the pronunciation. Order matters (longer phrases first).
 PRONUNCIATION = [
     (r"\bvirtual safety car\b", "vertual sèifti car"), (r"\bsafety car\b", "sèifti car"),
-    (r"\bVSC\b", "vi esse ci"), (r"\bDRS\b", "di erre esse"), (r"\bKERS\b", "kèrs"),
+    (r"\bVSC\b", "viesseci"), (r"\bDRS\b", "dierresse"), (r"\bKERS\b", "kèrs"),
     (r"\bundercut\b", "àndercat"), (r"\bovercut\b", "òvercat"), (r"\bpit stop\b", "pit stòp"),
     (r"\bbox\b", "bòks"), (r"\bgap\b", "distacco"), (r"\bleader\b", "lìder"),
-    (r"\bP(\d+)\b", r"posizione \1"), (r"(\d)\s*km/h", r"\1 chilometri orari"),
+    (r"\bP(\d+)\b", r"pi \1"), (r"(\d)\s*km/h", r"\1 chilometri orari"),
     (r"(\d)\s*s\b", r"\1 secondi"),
 ]
 
@@ -212,6 +212,9 @@ def synth(engine, text: str, path: Path):
         engine: Engine instance exposing `pcm(text, lang)`.
         text: Commentary line.
         path: Output wav path.
+
+    Returns:
+        The audio duration in seconds.
     """
     parts = [engine.pcm(speakable(t) if lang == "it" else t, lang) for lang, t in segments(text)]
     with wave.open(str(path), "wb") as wf:
@@ -220,6 +223,7 @@ def synth(engine, text: str, path: Path):
         wf.setframerate(parts[0][1])
         for audio, _ in parts:
             wf.writeframes(audio)
+    return sum(len(a) / 2 / sr for a, sr in parts)
 
 
 def prune(folder: Path, keep: int):
@@ -288,10 +292,10 @@ def main():
                 print(f"skipped {skipped} stale lines (keeping the voice in sync)", flush=True)
             name = f"{uuid.uuid4().hex[:12]}.wav"
             t0 = time.time()
-            synth(engine, v["text"], OUT / name)
-            print(f"synth {time.time() - t0:.1f}s: {v['text'][:70]}", flush=True)
+            seconds = synth(engine, v["text"], OUT / name)
+            print(f"synth {time.time() - t0:.1f}s -> {seconds:.1f}s audio: {v['text'][:70]}", flush=True)
             prune(OUT, KEEP)
-            p.produce("f1.audio", value=json.dumps({"session_key": v.get("session_key"), "date": v.get("date"), "text": v["text"], "url": f"/api/audio/{name}"}))
+            p.produce("f1.audio", value=json.dumps({"session_key": v.get("session_key"), "date": v.get("date"), "text": v["text"], "duration": round(seconds, 2), "url": f"/api/audio/{name}"}))
             p.poll(0)
         except Exception as e:  # a line that fails to synthesize must not stop the service
             p.produce("f1.dlq", value=json.dumps({"source": "tts", "error": repr(e), "value": msgs[-1].value().decode(errors="replace")}))

@@ -4,7 +4,7 @@
 #   ./replay.sh --speed 2             slower (1 = real time)
 #   ./replay.sh --start-at 20         skip the first 20 race minutes
 #   ./replay.sh --session 9515        only Imola 2024, in a loop
-#   ./replay.sh --session 9523,9590,9515   back to the default playlist (Monaco, Monza, Imola)
+#   ./replay.sh --session 9590,9515,9523   back to the default playlist (Monza, Imola, Monaco)
 #   ./replay.sh --gpu --lite          same flags as start.sh
 #   ./replay.sh --list [YEAR]         list available races (default 2024) and which are cached
 set -euo pipefail

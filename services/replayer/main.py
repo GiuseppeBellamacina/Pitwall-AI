@@ -23,10 +23,10 @@ from confluent_kafka import OFFSET_END, Consumer, Producer, TopicPartition
 
 API = "https://api.openf1.org/v1"
 KAFKA = os.getenv("KAFKA", "kafka:9092")
-RACES = [int(x) for x in os.getenv("RACES", "9523,9590,9515").split(",") if x.strip()]
+RACES = [int(x) for x in os.getenv("RACES", "9590,9515,9523").split(",") if x.strip()]
 SPEED = float(os.getenv("SPEED", "5"))
 START_AT_MIN = float(os.getenv("START_AT_MIN", "0"))  # race minutes to fast-forward after lights out
-PRE_START = float(os.getenv("PRE_START", "30"))        # seconds of pre-race (race card, start lights)
+PRE_START = float(os.getenv("PRE_START", "30"))        # seconds of countdown + start lights, counted once everything is ready
 GATEWAY = os.getenv("GATEWAY", "http://gateway:3000")
 WAIT_UI = os.getenv("WAIT_UI", "true").lower() == "true"  # hold every race until a UI is connected
 INTERMISSION = float(os.getenv("INTERMISSION", "45"))  # seconds between races (winner screen)
@@ -500,15 +500,15 @@ class Conductor:
         """
         s = race.session
         self.wait_ui()
-        start_wall = time.time() + PRE_START
-        self.phase({"type": "session_start", "session_key": s, "card": race.card, "start_in": PRE_START})
+        # no start time yet: the UI shows "preparing" until the processor is ready, THEN the countdown runs (event `countdown`)
+        self.phase({"type": "session_start", "session_key": s, "card": race.card})
         # after session_start: consumers drop messages older than the announcement (previous playlist laps)
         for d in race.small["drivers"]:
             self.send("f1.drivers", clean(d))
         self.p.flush()
 
         start = race.lights_out + timedelta(minutes=START_AT_MIN)
-        positions, best = {}, {}
+        positions, best, grid = {}, {}, {}
         t0 = d0 = None
         started = False
         sent = 0
@@ -518,13 +518,20 @@ class Conductor:
                 break
             # fast-forward (pre-start state, red-flag suspensions): high-frequency data is skipped
             if (d < start or any(a < d < b for a, b in race.cuts)) and topic in ("f1.location", "f1.telemetry"):
+                if topic == "f1.location" and d < start:
+                    grid[e["driver_number"]] = e  # last pre-start position: the cars sit on the grid during the countdown
                 continue
             if d >= start:
                 if not started:
                     # the whole pre-start state has been sent: Spark answers once it has computed it (grid on screen)
                     self.p.flush()
-                    self.wait_ready(s)
-                    time.sleep(max(0.0, start_wall - time.time()))  # let the countdown and lights finish
+                    self.wait_ready(s)  # whatever Spark needs to warm up happens here, before anything is promised to the viewer
+                    for g in grid.values():
+                        self.send("f1.location", g)
+                    self.p.flush()
+                    self.phase({"type": "countdown", "session_key": s, "start_in": PRE_START})
+                    time.sleep(PRE_START)  # countdown and start lights
+                    self.wait_ui()  # nobody watching (e.g. a page reload at this very moment): hold the start
                     self.phase({"type": "race_start", "session_key": s})
                     started, t0, d0 = True, time.monotonic(), d
                 wait = t0 + race_elapsed(d, d0, race.cuts) / SPEED - time.monotonic()

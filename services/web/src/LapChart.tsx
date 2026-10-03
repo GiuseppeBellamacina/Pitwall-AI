@@ -6,15 +6,16 @@ type Lap = { lap_number: number; lap_duration: number | null; is_pit_out_lap: bo
 
 /**
  * Driver card with pace stats and a lap-time chart read from Elasticsearch history (the CQRS query side).
+ * @param session current race: the history is reloaded when it changes
  * @param driver selected driver number
  * @param info driver info
  * @param insight live insight; a change of `insight.lap` triggers a reload
  */
-export default function LapChart({ driver, info, insight }: { driver: number; info?: Driver; insight?: Insight }) {
+export default function LapChart({ driver, info, insight, session }: { driver: number; info?: Driver; insight?: Insight; session: number | null }) {
   const [laps, setLaps] = useState<Lap[]>([]);
   useEffect(() => {
     fetch(`/api/history?driver=${driver}`).then((r) => r.json()).then(setLaps).catch(() => {});
-  }, [driver, insight?.lap]);
+  }, [driver, insight?.lap, session]);
 
   const clean = laps.filter((l) => l.lap_duration && !l.is_pit_out_lap);
   const best = Math.min(...clean.map((l) => l.lap_duration!));

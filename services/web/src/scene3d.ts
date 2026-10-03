@@ -73,6 +73,26 @@ export function ground(scene: Scene | null): Ground {
   };
 }
 
+/**
+ * Tilts a car (or anything heading along `rotation.y`) to the slope under it: pitch from the ground height a
+ * little ahead and behind, roll from the two sides. Smoothed by `a` (0..1 per call); yaw is left to the caller.
+ * Pitch/roll are kept in `obj.userData.tilt` ({ p, r }, radians, +p = nose up).
+ */
+export function tilt(obj: THREE.Object3D, g: Ground, a: number) {
+  const h = obj.rotation.y, { x, z } = obj.position, L = 3, W = 1.5; // half wheelbase / half track, meters
+  const [fx, fz, sx, sz] = [Math.sin(h), Math.cos(h), Math.cos(h), -Math.sin(h)];
+  const H = (dx: number, dz: number) => g.height((x + dx) / g.S, -(z + dz) / g.S);
+  const clamp = (v: number) => Math.max(-0.5, Math.min(0.5, v));
+  const pitch = clamp(Math.atan2(H(fx * L, fz * L) - H(-fx * L, -fz * L), 2 * L));
+  const roll = clamp(Math.atan2(H(sx * W, sz * W) - H(-sx * W, -sz * W), 2 * W));
+  const t = (obj.userData.tilt ??= { p: 0, r: 0 });
+  t.p += (pitch - t.p) * a;
+  t.r += (roll - t.r) * a;
+  obj.rotation.order = "YXZ"; // yaw first, then pitch/roll in the car's own frame
+  obj.rotation.x = -t.p;
+  obj.rotation.z = t.r;
+}
+
 /** Converts an F1 point to a three.js position on the ground, optionally lifted by `lift` meters. */
 export const at = (g: Ground, x: number, y: number, lift = 0) => new THREE.Vector3(x * g.S, g.height(x, y) + lift, -y * g.S);
 

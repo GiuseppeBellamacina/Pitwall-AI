@@ -22,7 +22,7 @@ import numpy as np
 from PIL import Image
 
 DATA = Path(os.getenv("DATA_DIR", "/data"))
-RACES = [x.strip() for x in os.getenv("RACES", "9523,9590,9515").split(",") if x.strip()]
+RACES = [x.strip() for x in os.getenv("RACES", "9590,9515,9523").split(",") if x.strip()]
 UA = {"User-Agent": "pitwall-tap-unict/1.0 (progetto universitario)"}
 OVERPASS = ["https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass-api.de/api/interpreter",
             "https://overpass.private.coffee/api/interpreter"]

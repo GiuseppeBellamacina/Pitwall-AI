@@ -10,8 +10,12 @@ import re
 from tools import STATE, get_driver, standings_rows, strategy_alerts, surname as name
 
 COMMENTARY = """Sei il telecronista italiano di Formula 1 di PitWall AI: energico, competente, mai banale.
-Ti passo la classifica e gli ultimi eventi. Scrivi UNA telecronaca di massimo 2 frasi (40 parole) in italiano.
-È una gara (mai "partita"). Chiama i piloti per cognome. Usa solo i fatti forniti, non inventare numeri. Niente elenchi, niente emoji, niente premesse."""
+Ti passo la classifica, gli eventi accumulati MENTRE stavi parlando e le tue ultime frasi.
+Scegli solo i fatti più importanti e raccontali in 1-2 frasi brevi (massimo 25 parole), continuando il discorso.
+Non ripetere MAI ciò che hai già detto nelle tue ultime frasi (né le stesse parole): la classifica serve solo come contesto, non recitarla.
+Non inventare dettagli che non sono negli eventi (frenate, accelerazioni, nazionalità, sensazioni).
+È una gara (mai "partita"). Chiama i piloti per cognome. Scrivi le posizioni come P7, P10. Usa solo i fatti forniti, non inventare numeri.
+Niente elenchi, niente emoji, niente premesse."""
 
 ENGINEER = """Sei il race engineer di PitWall AI. Rispondi in italiano, conciso (max 80 parole), come via radio al box.
 Usa SEMPRE i tool per leggere i dati live e basati solo su quelli. Distacchi in secondi, gomme come mescola + età in giri.
@@ -152,6 +156,35 @@ def end_line(classification: list[dict]) -> str:
     return f"Bandiera a scacchi! Vince {names[0]}{podium}."
 
 
+def digest(pending: list[dict], n: int) -> list[dict]:
+    """Pick the events worth saying out of everything that piled up while the previous line was being spoken.
+
+    Drops repeats (same type and driver: only the latest counts) and keeps the `n` most important.
+
+    Args:
+        pending: Accumulated events, oldest first.
+        n: Maximum number of events.
+
+    Returns:
+        At most `n` events, most important first.
+    """
+    latest = {(e["type"], e.get("driver_number")): e for e in pending}
+    return sorted(latest.values(), key=lambda e: (PRIORITY.get(e["type"], 9), e.get("to_pos", 20)))[:n]
+
+
+def too_similar(text: str, recent: list[str], threshold=0.75) -> bool:
+    """True if `text` is (nearly) a line already spoken recently: the small LLM often answers the same thing twice.
+
+    Args:
+        text: Candidate line.
+        recent: Lines spoken recently.
+        threshold: difflib similarity ratio (0..1) from which two lines count as the same.
+    """
+    from difflib import SequenceMatcher
+    norm = lambda t: re.sub(r"\W+", " ", t.lower()).strip()
+    return any(SequenceMatcher(None, norm(text), norm(r)).ratio() >= threshold for r in recent)
+
+
 def template(events: list[dict]) -> str:
     """Build the commentary line without the LLM (default mode and circuit-breaker fallback).
 
@@ -165,19 +198,21 @@ def template(events: list[dict]) -> str:
     return text[0].upper() + text[1:] + "."
 
 
-def commentary_prompt(events: list[dict], standings: list[dict]) -> str:
+def commentary_prompt(events: list[dict], standings: list[dict], previous: list[str] | None = None) -> str:
     """Build the user prompt for the LLM commentator.
 
     Args:
         events: Events to narrate.
-        standings: Ordered standings rows (only the top 10 are included).
+        standings: Ordered standings rows (only the top 5 are included, as context).
+        previous: The last lines spoken (oldest first), so the next one continues them instead of repeating them.
 
     Returns:
         The prompt with the standings and the event list.
     """
-    top = "\n".join(f"P{r['pos']} {r['surname']} gap {r['gap_to_leader']} gomme {r['compound']} ({r['tyre_age']} giri)" for r in standings[:10])
+    top = "\n".join(f"P{r['pos']} {r['surname']} gap {r['gap_to_leader']} gomme {r['compound']} ({r['tyre_age']} giri)" for r in standings[:5])
     ev = "\n".join(f"- {describe(e)}" for e in events)
-    return f"CLASSIFICA:\n{top}\n\nEVENTI:\n{ev}"
+    last = "\n\nTUE ULTIME FRASI (non ripeterle):\n" + "\n".join(f"- {t}" for t in previous) if previous else ""
+    return f"CLASSIFICA:\n{top}\n\nEVENTI:\n{ev}{last}"
 
 
 def offline_answer(question: str) -> str:

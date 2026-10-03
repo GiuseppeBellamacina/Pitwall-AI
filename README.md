@@ -65,18 +65,19 @@ The playlist runs forever and no service is restarted between races: every servi
 
 | Event | From | Content / effect |
 |---|---|---|
-| `session_start` | replayer | Session key, race card (GP name, circuit, place, lights-out time, GMT offset, laps, year, weather at the start) and `start_in` seconds. Spark restarts its queries, the commentator and the gateway reset their views, the UI shows the race card. |
+| `session_start` | replayer | Session key, race card (GP name, circuit, place, lights-out time, GMT offset, laps, year, weather at the start) (no start time yet: the UI shows "preparing"). Spark restarts its queries, the commentator and the gateway reset their views, the UI shows the race card. |
 | `processor_ready` | spark-stream | Handshake: queries restarted for that session and the pre-start state (grid) computed. The replayer waits for it up to 150 s (a cold Spark takes about 100 s the first time). |
+| `countdown` | replayer | Sent once `processor_ready` has arrived and the grid positions are published: carries `start_in` (= `PRE_START`), so the countdown and start lights only begin when everything is warm. |
 | `race_start` | replayer | Lights out: start lights go out in the UI, "Semaforo verde" in the commentary. |
 | `session_end` | replayer | Final classification, fastest lap, next race card and `next_in` seconds: chequered flag, then the winner screen. |
 
-Per race the replayer does: `session_start` → drivers → wait for `processor_ready` → fast-forward of the pre-start state (no location/telemetry), so the standings show the grid → `race_start` after `PRE_START` seconds → paced replay at `SPEED` (red-flag suspensions are fast-forwarded) → stop at chequered flag + 2 minutes of race time → `session_end` → `INTERMISSION` seconds → next race.
+Per race the replayer does: `session_start` → drivers → wait for `processor_ready` → fast-forward of the pre-start state (no location/telemetry), so the standings show the grid → grid positions → `countdown` → `race_start` after `PRE_START` seconds (held if no UI is connected) → paced replay at `SPEED` (red-flag suspensions are fast-forwarded) → stop at chequered flag + 2 minutes of race time → `session_end` → `INTERMISSION` seconds → next race.
 
 ## Features
 
 | Feature | Where |
 |---|---|
-| Race playlist in a loop (Monaco, Monza, Imola 2024 by default) with race card (GP, circuit, local date and time, weather, laps) and countdown, F1 start lights, waving chequered flag, winner screen (podium, fastest lap, next race) | `replayer`, `web/src/RaceScreens.tsx` |
+| Race playlist in a loop (Monza, Imola, Monaco 2024 by default) with race card (GP, circuit, local date and time, weather, laps) and countdown, F1 start lights, waving chequered flag, winner screen (podium, fastest lap, next race) | `replayer`, `web/src/RaceScreens.tsx` |
 | Real 3D world (satellite, terrain, buildings, woods, named corners) plus generated grandstands, pit boxes, gantry and kerbs | `geo`, `web/src/scene3d.ts` |
 | Automatic camera director: chase, onboard, trackside, helicopter, tracking shot | `web/src/Track3D.tsx` |
 | Click a driver (in the standings or on the 3D car) to follow; click again or `Esc` to return to the free camera | `web/src/App.tsx` |
@@ -120,7 +121,7 @@ On Windows there are three PowerShell scripts in the project folder:
 .\start.ps1                  # start everything (no LLM); -Lite = only the UI services
 .\start.ps1 -GPU             # NVIDIA GPU PC: Ollama (LLM for the race engineer) + Chatterbox voice on GPU
 .\replay.ps1                 # replay the playlist from the start; options: -Speed 2, -StartAt 20, -Session 9515, -GPU, -Lite
-.\replay.ps1 -Session "9523,9590,9515"   # -Session writes RACES: one race or a comma list (this is the default playlist)
+.\replay.ps1 -Session "9590,9515,9523"   # -Session writes RACES: one race or a comma list (this is the default playlist)
 .\replay.ps1 -List           # list available races (-Year 2023) and which are already cached
 .\stop.ps1                   # stop everything and reset race state (cache and model are kept)
 ```
@@ -185,14 +186,16 @@ The first start is slow because:
 
 | Variable | Default | Notes |
 |---|---|---|
-| `RACES` | `9523,9590,9515` | Playlist replayed in a loop: Monaco, Monza, Imola 2024. Other sessions at `https://api.openf1.org/v1/sessions?year=2024&session_name=Race` (or `replay.ps1 -List`). |
+| `RACES` | `9590,9515,9523` | Playlist replayed in a loop: Monza, Imola, Monaco 2024. Other sessions at `https://api.openf1.org/v1/sessions?year=2024&session_name=Race` (or `replay.ps1 -List`). |
 | `SPEED` | `5` | Replay speed (1 = real time). |
 | `START_AT_MIN` | `0` | Race minutes to skip: state is still built in fast-forward. |
-| `PRE_START` | `30` | Seconds of race card and start lights before each race. |
+| `PRE_START` | `30` | Seconds of countdown and start lights, counted from the moment everything is ready (Spark warm-up happens before, while the UI says "preparing"). |
 | `INTERMISSION` | `45` | Seconds of winner screen between two races. |
-| `MODEL` | `qwen3:4b-instruct` | For 4 GB of VRAM. With more VRAM use `qwen3:8b`. Avoid "thinking" models. |
+| `MODEL` | `gemma4:e4b` | Ollama model (6.6 GB; the whole stack fits a 12 GB GPU with Chatterbox). Benchmarked on this project's prompts (Oct 2026) against `qwen3:4b-instruct`, `qwen3.5:4b` and `qwen3.5:9b`: gemma4 follows the data and the format best at ~0.5 s per line (qwen3:4b is faster, 0.3 s, but sloppier; qwen3.5 invents facts and ignores the length limit; the 9B is slower and failed tool use). |
 | `COMMENTARY_EVERY` | `8` | Minimum seconds between two commentary lines. |
-| `COMMENTARY_LLM` | `false` | `true` lets the LLM rephrase the commentary (requires `-GPU`). |
+| `COMMENTARY_LLM` | `false` | `true`: the LLM summarizes the events that piled up while the previous line was spoken, paced by the voice (requires `-GPU`). |
+| `COMMENTARY_BATCH` | `6` | LLM mode: max events summarized per line. |
+| `VOICE_RATE` | `1.15` | Playback speed of the voice in the UI (`VOICE_RATE` in `App.tsx`), used to time the next line. |
 | `TTS_EXAGGERATION` | `0.7` | Chatterbox voice tone (`-GPU` only): 0.3 flat, 0.9 emphatic. |
 | `UI_BIND` / `UI_PORT` | `0.0.0.0` / `3000` | Where the UI listens: the only port clients need. |
 | `ADMIN_BIND` | `127.0.0.1` | Kafka UI, Kibana, Elasticsearch: server-only by default; `0.0.0.0` on a trusted LAN. |
@@ -215,7 +218,7 @@ docker compose up -d
 1. **Data flowing.** Kafka UI shows the `f1.*` topics and consumer group lag.
 2. **Live UI.** Race card and start lights, then cars move on the map, the timing tower updates (tyres, gaps, pit %) and the AI commentary scrolls. At the flag: winner screen and the next race.
 3. **Ask the pit wall.** "Chi rischia l'undercut?" ("Who is at risk of the undercut?"). The `engineer` logs show the tools called by the agent.
-4. **Kibana.** The `f1-*` indices grow in real time: lap times, stints, aggregated telemetry.
+4. **Kibana.** Opens on the dashboard **PitWall AI: live** (last 15 minutes, refresh 5 s): commentary, events, race control, Spark strategy per driver, DLQ. The data views use `@timestamp` (arrival time); `date` inside each row is the 2024 race time, so a time range of "now" shows live data. For charts use Lens on the `f1-*` data views.
 5. **Resilience.** With `docker compose stop ollama` the commentary switches to `template` and the pipeline keeps going. With `docker compose start ollama` the LLM comes back.
 6. **Scalability.** `docker compose up -d --scale engineer=2` adds a consumer to the group, which rebalances (competing consumers).
 7. **DLQ.** A corrupt message in `f1.timing` ends up in `f1.dlq` instead of blocking Spark (use the `session_key` of the race on air; Spark ignores other sessions):

@@ -8,7 +8,7 @@ def test_logic():
     assert lang_of("CAR 22 (TSU) TIME 1:32.241 DELETED - TRACK LIMITS AT TURN 2") == "en"
     assert lang_of("DRS abilitato") == "it"
     assert segments("Direzione gara: BLUE FLAG FOR CAR 24; Leclerc sale in P2") == [("it", "Direzione gara"), ("en", "BLUE FLAG FOR CAR 24"), ("it", "Leclerc sale in P2")]
-    assert speakable("duello in zona DRS per la P2, gap 1.4s") == "duello in zona di erre esse per la posizione due, distacco uno virgola quattro secondi"
+    assert speakable("duello in zona DRS per la P2, gap 1.4s") == "duello in zona dierresse per la pi due, distacco uno virgola quattro secondi"
     assert speakable("finestra di undercut") == "finestra di àndercat"
     assert segments("Piastri sale in P1; Norris ai box") == [("it", "Piastri sale in P1, Norris ai box")]
     v, skipped = latest([{"text": "a"}, {"text": ""}, {"text": "b"}])

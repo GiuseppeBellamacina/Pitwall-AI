@@ -7,7 +7,7 @@
   .\replay.ps1 -Speed 2        # slower (1 = real time)
   .\replay.ps1 -StartAt 20     # skip the first 20 race minutes
   .\replay.ps1 -Session 9515   # only Imola 2024, in a loop
-  .\replay.ps1 -Session "9523,9590,9515"   # back to the default playlist (Monaco, Monza, Imola)
+  .\replay.ps1 -Session "9590,9515,9523"   # back to the default playlist (Monza, Imola, Monaco)
   .\replay.ps1 -GPU -Lite      # same options as start.ps1
   .\replay.ps1 -List           # list available races (year with -Year, default 2024)
 #>

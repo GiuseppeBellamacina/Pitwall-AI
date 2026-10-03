@@ -511,7 +511,7 @@ Su Windows tre script PowerShell coprono l'uso quotidiano:
 .\start.ps1 -GPU           # aggiunge docker-compose.gpu.yml (Ollama + Chatterbox)
 .\replay.ps1               # rigioca la playlist da capo
 .\replay.ps1 -Speed 2 -StartAt 20 -Session 9515   # solo Imola, in ciclo
-.\replay.ps1 -Session "9523,9590,9515"            # playlist di default
+.\replay.ps1 -Session "9590,9515,9523"            # playlist di default
 .\replay.ps1 -List         # gare disponibili e gia' in cache
 .\stop.ps1                 # ferma tutto e azzera lo stato della gara
 \end{lstlisting}
@@ -524,7 +524,7 @@ Per rendere la modalit\`a GPU il default di una macchina basta aggiungere al suo
 \toprule
 \textbf{Variabile} & \textbf{Significato}\\
 \midrule
-\code{RACES} & Playlist rigiocata in ciclo (default \code{9523,9590,9515}: Monaco, Monza, Imola 2024).\\
+\code{RACES} & Playlist rigiocata in ciclo (default \code{9590,9515,9523}: Monza, Imola, Monaco 2024).\\
 \code{SPEED} & Velocit\`a del replay (1 = tempo reale).\\
 \code{START\_AT\_MIN} & Minuti di gara da saltare in fast-forward.\\
 \code{PRE\_START} & Secondi di scheda della gara e semaforo prima di ogni gara (default 30).\\
