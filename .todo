@@ -1,0 +1,6 @@
+[ ] migliorare 3d monaco (è tutto compenetrato a vicenda e le strade sono strane)
+[ ] migliorare 3d in generale (aggiungere alberi, luci, ecc.)
+[ ] migliorare 3d in generale (aggiungere texture e dettagli)
+[ ] diversificare tra modalità grafica bassa e alta
+[ ] togliere selftest e metterli in cartella test con pytest
+[ ] configurare profilo test per uv
