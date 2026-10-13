@@ -1,5 +1,8 @@
-"""Logic checks for geo (moved from the old `--selftest`). Run: uv run --group test pytest"""
-from main import *
+"""Logic checks for geo."""
+
+import numpy as np
+from main import ELEV, buildings_glb, densify, height_at, icp, rot, terrarium, tree_spots
+from PIL import Image
 
 
 def test_logic():
@@ -13,12 +16,15 @@ def test_logic():
     assert err < 5 and abs(s - 0.1) < 0.002 and np.allclose(R2, R, atol=0.01), (err, s, R2)
     # Terrarium: (128, 0, 0) = 0 m
     assert terrarium(Image.new("RGB", (1, 1), (128, 0, 0)))[0, 0] == 0
-    # client assets: terrain sampler, building GLB, tree sampling
     terrain = {"minX": 0, "maxX": 10, "minY": 0, "maxY": 10, "cols": 2, "rows": 2, "heights": [0, 10, 0, 10]}
     assert abs(float(height_at(terrain, 5, 5)) - 5 * ELEV) < 1e-9
     assert abs(float(height_at(terrain, 9, 9)) - 9 * ELEV) < 1e-9  # upper triangle of the cell
-    geo = {"scale": 0.1, "terrain": terrain, "buildings": [{"pts": [[0, 0], [200, 0], [200, 200], [0, 200]], "h": 12}],
-           "woods": [[[0, 0], [1000, 0], [1000, 1000], [0, 1000]]]}
+    geo = {
+        "scale": 0.1,
+        "terrain": terrain,
+        "buildings": [{"pts": [[0, 0], [200, 0], [200, 200], [0, 200]], "h": 12}],
+        "woods": [[[0, 0], [1000, 0], [1000, 1000], [0, 1000]]],
+    }
     assert buildings_glb(geo)[:4] == b"glTF"
     trees = tree_spots(geo)
     assert 0 < len(trees) <= 7000 and all(0 <= t[0] <= 1000 for t in trees) and trees == tree_spots(geo)  # deterministic

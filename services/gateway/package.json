@@ -2,6 +2,15 @@
   "name": "gateway",
   "private": true,
   "type": "module",
-  "dependencies": { "kafkajs": "^2.2.4" },
-  "devDependencies": { "@types/bun": "latest" }
+  "dependencies": {
+    "kafkajs": "^2.2.4"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.15",
+    "@types/bun": "1.4.2"
+  },
+  "scripts": {
+    "lint": "biome check .",
+    "fix": "biome check --write ."
+  }
 }

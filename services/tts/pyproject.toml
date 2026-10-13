@@ -10,6 +10,7 @@ chatterbox = ["chatterbox-tts>=0.1.7", "setuptools<81"]  # GPU: porta con sé to
 
 [dependency-groups]
 test = ["pytest>=8"]
+dev = ["ruff>=0.14"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

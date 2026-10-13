@@ -7,6 +7,7 @@ test("local start time from UTC and GMT offset", () => {
 });
 
 test("weather summary", () => {
-  expect(weatherText({ air_temperature: 21.4, track_temperature: 40, humidity: 60, wind_speed: 2, rainfall: 0 }))
-    .toBe("aria 21°, pista 40°, umidità 60%, vento 7 km/h, asciutto");
+  expect(weatherText({ air_temperature: 21.4, track_temperature: 40, humidity: 60, wind_speed: 2, rainfall: 0 })).toBe(
+    "aria 21°, pista 40°, umidità 60%, vento 7 km/h, asciutto",
+  );
 });

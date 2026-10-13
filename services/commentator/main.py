@@ -1,23 +1,23 @@
 """Commentator / race engineer: one image, two roles selected by the ROLE env var.
 
-- commentary: f1.events (+ derived events) -> throttling + priority -> template or LLM
-  -> f1.commentary.
-- engineer: f1.questions -> tool-calling agent over the live state -> f1.answers
-  (request-reply with a correlation id; a shared consumer group makes replicas competing consumers).
+- commentary: f1.events -> template or LLM line -> f1.commentary.
+- engineer: f1.questions -> tool-calling agent -> f1.answers (correlation id, competing consumers).
+Both rebuild the race state by re-reading the state topics (event sourcing, `tools.STATE`), reset on each session_start.
+LLM calls go through a circuit breaker with template fallback; poison messages go to f1.dlq."""
 
-Both roles rebuild the race state by re-reading f1.drivers, f1.insights, f1.events and
-f1.race_control from the beginning (event sourcing -> materialized view in `tools.STATE`),
-keeping only the current session announced on f1.session (the state is reset at every race).
-The commentary role also announces lights out and the chequered flag.
-LLM calls go through a circuit breaker with a template fallback; poison messages go to f1.dlq.
-"""
-import json, os, random, re, sys, time, uuid
+import json
+import os
+import random
+import re
+import time
+import uuid
 from collections import deque
+from pathlib import Path
 
+import prompts
+import tools
 from confluent_kafka import OFFSET_BEGINNING, Consumer, KafkaError, Producer, TopicPartition
 from ollama import Client
-
-import prompts, tools
 
 ROLE = os.getenv("ROLE", "commentary")
 KAFKA = os.getenv("KAFKA", "kafka:9092")
@@ -27,41 +27,18 @@ COMMENTARY_LLM = os.getenv("COMMENTARY_LLM", "false").lower() == "true"  # defau
 BATCH = int(os.getenv("COMMENTARY_BATCH", "6"))  # LLM mode: events summarized per line, out of those accumulated while speaking
 VOICE_RATE = float(os.getenv("VOICE_RATE", "1.15"))  # keep equal to VOICE_RATE in web/src/App.tsx (playback speed)
 STATE_TOPICS = ["f1.drivers", "f1.insights", "f1.events", "f1.race_control", "f1.session"]
-# Current session and the Kafka timestamp of each session's latest announcement (messages older than
-# it belong to a previous lap of the playlist). Driven by the race lifecycle on f1.session.
+# current session + Kafka timestamp of each session's latest announcement (older messages = previous playlist lap)
 SESSION = {"current": None, "started": {}}
+HEARTBEAT = Path("/tmp/alive")  # touched every loop: the container healthcheck checks it is fresh
 
 
 class Breaker:
-    """Circuit breaker around the LLM.
-
-    After `fails` consecutive errors the breaker opens and the fallback is used for
-    `cooldown` seconds; then the next call is tried again (half-open) and a success closes it.
-
-    Args:
-        fails: Consecutive failures that open the breaker.
-        cooldown: Seconds the breaker stays open.
-    """
+    """Circuit breaker: opens after `fails` consecutive errors, retries after `cooldown` seconds."""
 
     def __init__(self, fails=3, cooldown=30):
-        """Initialize a closed breaker.
-
-        Args:
-            fails: Consecutive failures that open the breaker.
-            cooldown: Seconds the breaker stays open.
-        """
         self.max, self.cooldown, self.fails, self.opened = fails, cooldown, 0, None
 
     def call(self, fn, fallback):
-        """Call `fn`, or `fallback` if the breaker is open or `fn` raises.
-
-        Args:
-            fn: Zero-argument callable (the LLM call).
-            fallback: Zero-argument callable returning a value of the same shape.
-
-        Returns:
-            The result of `fn` or of `fallback`.
-        """
         if self.opened and time.time() - self.opened < self.cooldown:
             return fallback()
         try:
@@ -77,38 +54,23 @@ class Breaker:
 
 
 class Speaker:
-    """Knows when the voice will be free, so the next line is prepared while the previous one is still being spoken.
-
-    A line is "awaiting" from publication until the tts announces its audio on f1.audio (with its duration);
-    then the voice is busy until the audio ends. `lead` (moving average of the publish -> audio latency, i.e. the
-    tts synthesis) lets the next line start early enough to arrive just as the previous one ends.
-    """
+    """Tracks when the voice will be free, so the next line is prepared while the previous one is still spoken."""
 
     def __init__(self, rate=1.15, lead=5.0, timeout=40.0):
-        """Create an idle speaker.
-
-        Args:
-            rate: Playback speed of the UI (audio plays `duration / rate` seconds).
-            lead: Initial guess of the tts latency in seconds.
-            timeout: Seconds after which a line the tts never announced (dropped, tts down) is forgotten.
-        """
         self.rate, self.lead, self.timeout = rate, lead, timeout
         self.awaiting = None  # (text, published at)
-        self.until = 0.0      # when the audio already announced ends
+        self.until = 0.0  # when the audio already announced ends
 
     def said(self, text, now):
-        """Register a line just published to f1.commentary."""
         self.awaiting = (text, now)
 
     def audio(self, text, duration, now):
-        """Register the tts announcement of a line's audio (f1.audio)."""
         if self.awaiting and self.awaiting[0] == text:
             self.lead = min(15.0, max(2.0, 0.7 * self.lead + 0.3 * (now - self.awaiting[1])))
             self.awaiting = None
             self.until = max(self.until, now) + duration / self.rate
 
     def free(self, now, margin=3.0):
-        """True when a new line may be prepared: the voice ends within `lead` + `margin` seconds (LLM time)."""
         if self.awaiting:
             return now - self.awaiting[1] > self.timeout
         return now >= self.until - self.lead - margin
@@ -116,48 +78,25 @@ class Speaker:
 
 speaker = Speaker(VOICE_RATE)
 recent = deque(maxlen=4)  # last spoken lines: given to the LLM for continuity and used to drop repeats
-narrated = set()          # (type, driver, date) of events already talked about
+narrated = set()  # (type, driver, date) of events already talked about
 llm = Client(host=os.getenv("OLLAMA_HOST", "http://ollama:11434"), timeout=float(os.getenv("LLM_TIMEOUT", "60")))
 breaker = Breaker()
 producer = Producer({"bootstrap.servers": KAFKA})
 
 
 def clean(text: str) -> str:
-    """Strip `<think>...</think>` reasoning blocks and markdown marks from an LLM reply.
-
-    Args:
-        text: Raw model output.
-
-    Returns:
-        The visible text, stripped of surrounding whitespace.
-    """
+    """Strip <think> blocks and markdown marks from an LLM reply."""
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     return re.sub(r"[*_#`]+", "", text).strip()  # spoken and shown as plain text: no markdown (gemma likes **bold**)
 
 
 def send(topic, key, value):
-    """Publish a JSON message tagged with the current session.
-
-    Args:
-        topic: Kafka topic.
-        key: Message key.
-        value: Payload dict; `session_key` is added.
-    """
     producer.produce(topic, key=key, value=json.dumps({"session_key": SESSION["current"], **value}))
     producer.poll(0)
 
 
 def narrate(pending):
-    """Turn the pending events into one commentary line and publish it to f1.commentary.
-
-    Template mode: the 3 most important events, joined. LLM mode (COMMENTARY_LLM): up to BATCH distinct events
-    accumulated while the previous line was being spoken are summarized by the LLM into a short, continuous
-    line (it also sees the last ones); the circuit breaker falls back to the template. Events already narrated
-    are ignored and a line nearly equal to a recent one is dropped, never spoken twice.
-
-    Args:
-        pending: Events accumulated since the last commentary line (non-empty).
-    """
+    """Publish one commentary line for the pending events (template, or LLM with breaker fallback)."""
     key = lambda e: (e["type"], e.get("driver_number"), e.get("date"))
     fresh = [e for e in pending if key(e) not in narrated]
     if not fresh:
@@ -168,13 +107,10 @@ def narrate(pending):
         narrated.clear()
 
     def ask():
-        """Ask the LLM for a commentary line.
-
-        Returns:
-            A tuple (text, "llm").
-        """
-        msgs = [{"role": "system", "content": prompts.COMMENTARY},
-                {"role": "user", "content": prompts.commentary_prompt(events, tools.standings_rows(), list(recent))}]
+        msgs = [
+            {"role": "system", "content": prompts.COMMENTARY},
+            {"role": "user", "content": prompts.commentary_prompt(events, tools.standings_rows(), list(recent))},
+        ]
         opts = {"temperature": 0.7, "repeat_penalty": 1.15, "seed": random.randint(0, 2**31), "num_predict": 60}
         return clean(llm.chat(model=MODEL, messages=msgs, think=False, options=opts).message.content), "llm"
 
@@ -190,28 +126,15 @@ def narrate(pending):
 
 
 def answer(question: str) -> tuple[str, str]:
-    """Answer a race-engineer question.
-
-    Runs a tool-calling agent loop on the LLM; when the breaker is open or the LLM fails,
-    falls back to the rule-based `prompts.offline_answer`.
-
-    Args:
-        question: The user's question (Italian).
-
-    Returns:
-        A tuple (answer_text, source) where source is "llm" or "template".
-    """
+    """Race-engineer answer: tool-calling LLM loop, offline fallback when the breaker is open."""
     fns = {f.__name__: f for f in tools.TOOLS}
 
     def agent():
-        """Agent loop: let the model call tools until it answers (max 5 rounds).
-
-        Returns:
-            A tuple (answer_text, "llm").
-        """
         msgs = [{"role": "system", "content": prompts.ENGINEER}, {"role": "user", "content": question}]
         for _ in range(5):
-            msg = llm.chat(model=MODEL, messages=msgs, tools=tools.TOOLS, think=False, options={"temperature": 0.2, "num_predict": 250}).message
+            msg = llm.chat(
+                model=MODEL, messages=msgs, tools=tools.TOOLS, think=False, options={"temperature": 0.2, "num_predict": 250}
+            ).message
             if not msg.tool_calls:
                 return clean(msg.content), "llm"
             msgs.append(msg)
@@ -225,16 +148,10 @@ def answer(question: str) -> tuple[str, str]:
 
 
 def preload_sessions() -> int:
-    """Read f1.session to its end: current session and announcement time of every session.
-
-    Done before consuming the state topics from the beginning, so their messages can be
-    filtered by session and playlist lap from the very first one.
-
-    Returns:
-        The Kafka timestamp of the last lifecycle event read (later ones are handled live).
-    """
-    c = Consumer({"bootstrap.servers": KAFKA, "group.id": f"{ROLE}-boot-{uuid.uuid4()}", "enable.auto.commit": False,
-                  "enable.partition.eof": True})
+    """Read f1.session to its end, so state topics can be filtered by session and playlist lap from the first message."""
+    c = Consumer(
+        {"bootstrap.servers": KAFKA, "group.id": f"{ROLE}-boot-{uuid.uuid4()}", "enable.auto.commit": False, "enable.partition.eof": True}
+    )
     c.assign([TopicPartition("f1.session", 0, OFFSET_BEGINNING)])
     until = -1
     while True:
@@ -252,15 +169,7 @@ def preload_sessions() -> int:
 
 
 def lifecycle(v: dict, ts: int) -> str | None:
-    """React to a live race lifecycle event: switch session on session_start.
-
-    Args:
-        v: f1.session event.
-        ts: Its Kafka timestamp.
-
-    Returns:
-        The commentary line to publish immediately (lights out, chequered flag), if any.
-    """
+    """Handle a live lifecycle event; returns a line to publish immediately (lights out, chequered flag), if any."""
     kind = v.get("type")
     if kind == "session_start":
         SESSION.update(current=v["session_key"], card=v.get("card") or {})
@@ -276,11 +185,6 @@ def lifecycle(v: dict, ts: int) -> str | None:
 
 
 def main():
-    """Consume the state topics (and f1.questions for the engineer) forever.
-
-    The state consumer uses a unique group id and reads from the earliest offset, so every
-    instance rebuilds the full materialized view of the current session; it never commits offsets.
-    """
     preloaded = preload_sessions()
     conf = {"bootstrap.servers": KAFKA, "enable.auto.commit": False}
     state = Consumer({**conf, "group.id": f"{ROLE}-{uuid.uuid4()}", "auto.offset.reset": "earliest"})
@@ -294,6 +198,7 @@ def main():
     print(f"{ROLE} up, model {MODEL}", flush=True)
 
     while True:
+        HEARTBEAT.touch()
         for m in state.consume(1000, timeout=0.2):
             if m.error():
                 continue

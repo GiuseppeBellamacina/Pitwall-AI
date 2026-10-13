@@ -1,14 +1,12 @@
-import { Component, useEffect, useState, type ReactNode } from "react";
+import { Component, type ReactNode, useEffect, useState } from "react";
 
-/**
- * The five F1 start lights, used as the loading indicator: they come on one by one and then go
- * out together ("lights out"), in a loop. With reduced motion they just glow steadily.
- * @param small compact variant for inline use (map overlays)
- */
+/** Start lights as loading indicator: on one by one, then lights out, looping (steady with reduced motion). */
 export function StartLights({ small = false }: { small?: boolean }) {
   return (
     <div className={`lights ${small ? "small" : ""}`} role="presentation">
-      {[0, 1, 2, 3, 4].map((i) => <i key={i} style={{ animationDelay: `${i * 0.45}s` }} />)}
+      {[0, 1, 2, 3, 4].map((i) => (
+        <i key={i} style={{ animationDelay: `${i * 0.45}s` }} />
+      ))}
     </div>
   );
 }
@@ -20,10 +18,7 @@ type Screen = {
   action?: { label: string; onClick: () => void };
 };
 
-/**
- * Full-screen state shown before the dashboard can work: connecting, server unreachable, crash.
- * Same visual language as the dashboard (pit-board logo, asphalt, chalk), centered and calm.
- */
+/** Full-screen state for connecting, server unreachable and crash. */
 export function FullScreen({ kind, title, children, action }: Screen) {
   return (
     <main className={`screen ${kind}`} role={kind === "error" ? "alert" : "status"} aria-live="polite">
@@ -31,15 +26,16 @@ export function FullScreen({ kind, title, children, action }: Screen) {
       {kind === "loading" ? <StartLights /> : <div className="screen-flag" aria-hidden />}
       <h1>{title}</h1>
       {children && <div className="screen-text">{children}</div>}
-      {action && <button className="screen-action" onClick={action.onClick}>{action.label}</button>}
+      {action && (
+        <button type="button" className="screen-action" onClick={action.onClick}>
+          {action.label}
+        </button>
+      )}
     </main>
   );
 }
 
-/**
- * Seconds left until `at` (epoch ms), refreshed every second; null when there is no deadline.
- * @param at target time, or null
- */
+/** Seconds left until `at` (epoch ms), ticking every second; null without a deadline. */
 export function useCountdown(at: number | null) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -62,10 +58,7 @@ export function hasWebGL() {
 
 type BoundaryProps = { fallback: (error: Error, reset: () => void) => ReactNode; children: ReactNode };
 
-/**
- * Catches render errors in its subtree and shows `fallback` instead of a blank page.
- * Used around the 3D view (fallback: switch to 2D) and around the whole app (fallback: reload).
- */
+/** Shows `fallback` instead of a blank page when its subtree throws while rendering. */
 export class ErrorBoundary extends Component<BoundaryProps, { error: Error | null }> {
   state = { error: null as Error | null };
 

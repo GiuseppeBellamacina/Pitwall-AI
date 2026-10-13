@@ -11,16 +11,18 @@ const scene: any = {
 
 test("the road is level across its width, the terrain far away is untouched", () => {
   const g = ground(scene);
-  const left = g.height(1000 - 50, 1000), right = g.height(1000 + 50, 1000); // +-5 m from the centre
+  const left = g.height(1000 - 50, 1000),
+    right = g.height(1000 + 50, 1000); // +-5 m from the centre
   expect(Math.abs(left - right)).toBeLessThan(1e-6);
-  expect(g.height(0, 1000)).toBe(0);      // hill foot, outside the fade
-  expect(g.height(2000, 1000)).toBe(20);  // hill top
+  expect(g.height(0, 1000)).toBe(0); // hill foot, outside the fade
+  expect(g.height(2000, 1000)).toBe(20); // hill top
 });
 
 test("a car heading uphill pitches nose up, across a slope it rolls", () => {
   const g = ground(scene);
   const up = new THREE.Group(); // terrain rises along +x (10 m per 100 m world): heading +x = uphill
-  up.position.set(50, 0, -50); up.rotation.y = Math.PI / 2;
+  up.position.set(50, 0, -50);
+  up.rotation.y = Math.PI / 2;
   tilt(up, g, 1);
   expect(-up.rotation.x).toBeCloseTo(Math.atan(0.1), 2);
   expect(Math.abs(up.rotation.z)).toBeLessThan(1e-6);

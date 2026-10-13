@@ -114,7 +114,7 @@ Per race the replayer does: `session_start` → drivers → wait for `processor_
 | **Dead Letter Queue** | Spark and the commentator send invalid messages to `f1.dlq`, which is also indexed in ES. |
 | **API Gateway / BFF** | `gateway` is the browser's only entry point, including to `geo` and `tts` (proxy). |
 | **Cache-Aside** | `geo` builds the scene once and serves it from the cache in `data/<session>/`; the replayer also works from the cache. |
-| **Health check** | `healthcheck` plus `depends_on: condition: service_healthy / completed_successfully`. |
+| **Health check** | `healthcheck` plus `depends_on: condition: service_healthy / completed_successfully`. HTTP services expose `/health`; Kafka workers touch `/tmp/alive` from their main loop and the check is that it is fresh (detects a hung process, not just a dead one). |
 
 ## Getting started
 
@@ -167,11 +167,13 @@ Everything heavy runs on the server: replay, Spark, LLM, **speech synthesis** (t
 ```bash
 git clone <repo> pitwall && cd pitwall
 cp -r <laptop>/data ./data          # optional: reuse the cached races (avoids the OpenF1 live-session lockout)
-./start.sh            # Linux/macOS   (--gpu on an NVIDIA server, --lite for less RAM)
+cp -n .env.example .env                                                       # Linux/macOS (start.ps1 does this on Windows)
+docker compose up -d --build                                                  # Linux/macOS
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build  # + NVIDIA GPU
 .\start.ps1           # Windows       (-GPU, -Lite)
 ```
 
-`./replay.sh` and `./stop.sh` mirror the PowerShell scripts (`--speed`, `--start-at`, `--session`, `--list [YEAR]`, `--gpu`, `--lite`).
+The helper scripts (`start.ps1`, `replay.ps1`, `stop.ps1`) are PowerShell only; on Linux/macOS use `docker compose` directly (config is `.env`, see `replay.ps1` for what a replay restart does).
 
 **Ports.** Browsers need only **port 3000** (`UI_PORT`). Kafka UI, Kibana and Elasticsearch listen on `127.0.0.1` of the server by default (`ADMIN_BIND`), so they are never exposed by accident; reach them with an SSH tunnel (`ssh -L 5601:localhost:5601 -L 8080:localhost:8080 <server>`) or set `ADMIN_BIND=0.0.0.0` on a trusted LAN.
 
@@ -268,6 +270,9 @@ cd services/tts && uv run --group test pytest   # pronunciation, numbers, refere
 cd services/web         && bun test                           # strategy, sun, race card, ground/road, car tilt
 cd services/gateway     && bun test                           # ghost lap
 
+# lint + format: ruff (Python), Biome + tsc (TypeScript); -Check changes nothing
+.\lint.ps1 -Check
+
 # UI with hot reload against the gateway in Docker
 cd services/web && bun install && bun run dev
 ```
@@ -278,7 +283,7 @@ In Git Bash (Windows), prefix `docker compose exec` commands that use absolute p
 
 ```text
 docker-compose.yml  docker-compose.gpu.yml  .env.example
-start.ps1  replay.ps1  stop.ps1   (and start.sh  replay.sh  stop.sh)
+start.ps1  replay.ps1  stop.ps1
 data/                      OpenF1 cache (jsonl.gz, one folder per session), created at the first start
 docs/                      Italian technical documentation (docs.tex)
 voices/                    any .wav here is cloned by Chatterbox (see voices/README.txt)

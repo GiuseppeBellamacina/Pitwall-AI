@@ -8,7 +8,7 @@ PitWall AI: an endless-loop replay of real F1 races (OpenF1 data) through a Dock
 
 ## Commands
 
-Run the stack (Docker Desktop required; `.sh` twins exist for every `.ps1`):
+Run the stack (Docker Desktop required; scripts are PowerShell, on Linux use `docker compose` directly):
 ```powershell
 .\start.ps1            # everything, no LLM (-Lite: UI services only, -GPU: Ollama + Chatterbox voice)
 .\replay.ps1           # restart playlist, wipes Kafka/checkpoints/ES (-Speed, -StartAt, -Session "k1,k2", -List)
@@ -27,6 +27,10 @@ cd services/web          && bun test            # strategy, sun, race card, grou
 cd services/gateway      && bun test            # ghost lap
 cd services/web && bun install && bun run dev   # UI hot reload against the gateway in Docker
 ```
+Lint/format (ruff for Python via the uv `dev` group, config in `ruff.toml`; Biome + `tsc` for TypeScript, config in `services/biome.json`):
+```powershell
+.\lint.ps1             # fix and report;  .\lint.ps1 -Check  # check only
+```
 Git Bash on Windows: prefix `docker compose exec` commands that use absolute paths with `MSYS_NO_PATHCONV=1`.
 
 ## Architecture (the non-obvious parts)
@@ -39,5 +43,6 @@ Git Bash on Windows: prefix `docker compose exec` commands that use absolute pat
 - **commentator image has two roles** (`ROLE=engineer` for tool-calling Q&A, default for commentary). Commentary is template-based unless `COMMENTARY_LLM=true`; a circuit breaker falls back to templates when Ollama is down, so the pipeline must work with no LLM. In LLM mode the `Speaker` class paces lines by the voice: the tts publishes each audio on `f1.audio` with its `duration`, events pile up while it speaks and the LLM summarizes them (repeats are dropped). `MODEL` is `gemma4:e4b` (benchmarked, see README).
 - **`tts`** respells acronyms/English terms and spells numbers out in Italian before synthesis (`speakable`, `PRONUNCIATION`), clones any `.wav` in `voices/` (hot-reloaded). `VOICE_RATE` must match between `web/src/App.tsx` and `.env`.
 - **`geo`** georeferences each circuit to the map (FFT + ICP) and builds the 3D scene (satellite, terrain, `buildings.glb`, trees, corner names), cached per session. Heavy geometry is server-side; the client only uploads it (`web/src/scene3d.ts`, `Track3D.tsx`). The UI has Alta/Leggera graphics presets. Ground height is interpolated on the rendered triangles (client `ground()` = `geo.height_at`); `ground()` also levels the road across and shapes the terrain around it, so anything placed on the ground must use `g.height`/`at()`, never raw terrain heights. Per-race UI state (cars, selection, lap chart) must be reset on `session` change.
-- **Gateway** conflates telemetry (latest position per driver, every 200 ms), computes ghost lap/delta (`ghost.ts`), supports `BASIC_AUTH` on HTTP and WebSocket. Its Dockerfile is multi-stage and builds the `web` UI.
+- **Gateway** conflates telemetry (latest position per driver, every 200 ms), computes ghost lap/delta (`ghost.ts`), supports `BASIC_AUTH` on HTTP and WebSocket. Its Dockerfile is multi-stage and builds the `web` UI (build context `services/`).
+- **Healthchecks:** HTTP services expose `/health`; Kafka workers have no port, so their healthcheck is a fresh `/tmp/alive` (`HEARTBEAT.touch()` in each main loop; replayer uses `nap()`); any new worker must touch it. Images are pinned to versions.
 - Compose: `docker-compose.yml` runs anywhere; `docker-compose.gpu.yml` is an override containing only the GPU delta (Ollama, model pull, Chatterbox).

@@ -1,20 +1,14 @@
-"""Replayer: downloads OpenF1 races, caches them on disk and replays a playlist to Kafka in a loop.
-
-Role in the architecture: the only producer of raw race data and the conductor of the race
-lifecycle. It acts as an Adapter / Anti-Corruption Layer between OpenF1 and the internal schema:
-every event gets a `type` field, `date` is the instant the data becomes known, and dirty values
-such as "+1 LAP" become None.
-
-Output topics: f1.drivers, f1.timing (lap, stint, pit, interval, position), f1.race_control,
-f1.weather, f1.location, f1.telemetry, plus the control topic f1.session, which announces the
-phases every other service follows (event choreography):
-
-    session_start -> (spark-stream) processor_ready -> race_start -> session_end -> next race...
-
-Downloads are cached (Cache-Aside on CACHE_DIR/<session>); the sources of a race are merged in
-time order with a k-way merge and paced by SPEED.
+"""Replayer: downloads OpenF1 races, caches them in CACHE_DIR and replays the playlist to Kafka in a loop.
+Adapter/ACL over OpenF1 and conductor of the lifecycle on f1.session:
+session_start -> processor_ready (spark-stream) -> countdown -> race_start -> session_end.
 """
-import gzip, heapq, json, os, sys, time, uuid
+
+import gzip
+import heapq
+import json
+import os
+import time
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -25,41 +19,35 @@ API = "https://api.openf1.org/v1"
 KAFKA = os.getenv("KAFKA", "kafka:9092")
 RACES = [int(x) for x in os.getenv("RACES", "9590,9515,9523").split(",") if x.strip()]
 SPEED = float(os.getenv("SPEED", "5"))
-START_AT_MIN = float(os.getenv("START_AT_MIN", "0"))  # race minutes to fast-forward after lights out
-PRE_START = float(os.getenv("PRE_START", "30"))        # seconds of countdown + start lights, counted once everything is ready
+START_AT_MIN = float(os.getenv("START_AT_MIN", "0"))
+PRE_START = float(os.getenv("PRE_START", "30"))  # seconds of countdown + start lights, counted once everything is ready
 GATEWAY = os.getenv("GATEWAY", "http://gateway:3000")
 WAIT_UI = os.getenv("WAIT_UI", "true").lower() == "true"  # hold every race until a UI is connected
 INTERMISSION = float(os.getenv("INTERMISSION", "45"))  # seconds between races (winner screen)
-AFTER_FLAG = timedelta(minutes=2)                      # race time kept after the chequered flag
-RED_KEEP = timedelta(seconds=30)                       # race time kept at both ends of a red-flag suspension
+AFTER_FLAG = timedelta(minutes=2)  # race time kept after the chequered flag
+RED_KEEP = timedelta(seconds=30)  # race time kept at both ends of a red-flag suspension
 DATA = Path(os.getenv("CACHE_DIR", "/data"))
 CHUNK = timedelta(minutes=5)
+HEARTBEAT = Path("/tmp/alive")  # touched by nap(): the container healthcheck checks it is fresh
 
 SMALL = ["drivers", "laps", "stints", "pit", "intervals", "position", "race_control", "weather"]
 BIG = {"location": "f1.location", "car_data": "f1.telemetry"}  # downloaded in time chunks
 
 
+def nap(seconds: float):
+    """Sleep in 1 s slices touching the heartbeat, so the healthcheck sees a live process."""
+    end = time.monotonic() + seconds
+    HEARTBEAT.touch()
+    while (left := end - time.monotonic()) > 0:
+        time.sleep(min(1.0, left))
+        HEARTBEAT.touch()
+
+
 def ts(s: str) -> datetime:
-    """Parse an ISO 8601 timestamp.
-
-    Args:
-        s: ISO 8601 string as returned by OpenF1.
-
-    Returns:
-        The corresponding (timezone-aware) datetime.
-    """
     return datetime.fromisoformat(s)
 
 
 def num(v):
-    """Keep numeric values, drop everything else.
-
-    Args:
-        v: Raw OpenF1 value (e.g. 3.2 or "+1 LAP").
-
-    Returns:
-        `v` if it is an int or float, otherwise None.
-    """
     return v if isinstance(v, (int, float)) else None
 
 
@@ -68,46 +56,24 @@ _last = 0.0
 
 
 def get(endpoint: str, query: str) -> list[dict]:
-    """Fetch one OpenF1 endpoint, with rate limiting and retries.
-
-    Requests are spaced 2.1 s apart (free tier: 30 requests/minute) and retried with
-    linear backoff on non-200 responses.
-
-    Args:
-        endpoint: OpenF1 endpoint name (e.g. "laps").
-        query: Raw query string (e.g. "session_key=9590&date>2024-..."). It is appended
-            verbatim because OpenF1 rejects the URL-encoded `date%3E=` that httpx would produce.
-
-    Returns:
-        The decoded JSON rows, or an empty list on HTTP 404.
-
-    Raises:
-        RuntimeError: If the endpoint still fails after 5 attempts.
-    """
+    """Fetch an OpenF1 endpoint at most every 2.1 s (free tier: 30 req/min), retrying with linear backoff."""
     global _last
     for attempt in range(5):
-        time.sleep(max(0, 2.1 - (time.time() - _last)))
+        nap(max(0, 2.1 - (time.time() - _last)))
         _last = time.time()
+        # query is appended verbatim: OpenF1 rejects the URL-encoded `date%3E=` httpx would build
         r = httpx.get(f"{API}/{endpoint}?{query}", timeout=60)
         if r.status_code == 200:
             return r.json()
         if r.status_code == 404:
             return []
         print(f"{endpoint}: HTTP {r.status_code}, retry {attempt}", flush=True)
-        time.sleep(5 * (attempt + 1))
+        nap(5 * (attempt + 1))
     raise RuntimeError(f"OpenF1 {endpoint} unreachable")
 
 
 def save(path: Path, chunks):
-    """Write row chunks to a gzipped JSONL file, sorting each chunk by `date`.
-
-    Chunks must already be in time order relative to each other. The file is written to a
-    temporary path and renamed, so an existing cache file always means a complete download.
-
-    Args:
-        path: Destination `.jsonl.gz` path.
-        chunks: Iterable of row lists.
-    """
+    """Write chunks (already in time order) to gzip JSONL via tmp + rename, so a cache file is always complete."""
     tmp = path.with_suffix(".tmp")
     with gzip.open(tmp, "wt") as f:
         for rows in chunks:
@@ -117,18 +83,6 @@ def save(path: Path, chunks):
 
 
 def download(session: int) -> dict:
-    """Download every endpoint of a session that is not cached yet.
-
-    Small endpoints are fetched in one request; the high-frequency ones (location, car_data)
-    in CHUNK-sized time windows between session start and end. Session and meeting metadata
-    are cached as JSON.
-
-    Args:
-        session: OpenF1 session key.
-
-    Returns:
-        The OpenF1 session metadata, with the meeting's name merged in (`meeting_name`).
-    """
     cache = DATA / str(session)
     cache.mkdir(parents=True, exist_ok=True)
     for ep in SMALL:
@@ -151,17 +105,6 @@ def download(session: int) -> dict:
 
 
 def chunks(session, ep, t, end):
-    """Lazily download a high-frequency endpoint in consecutive time windows.
-
-    Args:
-        session: OpenF1 session key.
-        ep: OpenF1 endpoint name.
-        t: Start of the first window.
-        end: End of the session.
-
-    Yields:
-        The rows of each (t, t + CHUNK] window.
-    """
     while t < end:
         print(f"[{session}] download {ep} {t:%H:%M}", flush=True)
         yield get(ep, f"session_key={session}&date>{t:%Y-%m-%dT%H:%M:%S}&date<={t + CHUNK:%Y-%m-%dT%H:%M:%S}")
@@ -169,15 +112,6 @@ def chunks(session, ep, t, end):
 
 
 def read(session: int, ep: str):
-    """Stream the cached rows of an endpoint.
-
-    Args:
-        session: OpenF1 session key.
-        ep: OpenF1 endpoint name.
-
-    Yields:
-        One decoded row per line of the cache file.
-    """
     with gzip.open(DATA / str(session) / f"{ep}.jsonl.gz", "rt") as f:
         for line in f:
             yield json.loads(line)
@@ -185,42 +119,19 @@ def read(session: int, ep: str):
 
 # ---------- normalization (adapter) ----------
 def clean(r: dict, **extra) -> dict:
-    """Drop fields not needed downstream and merge extra fields.
-
-    Args:
-        r: Raw OpenF1 row.
-        **extra: Fields to add or override (e.g. `type`, `date`).
-
-    Returns:
-        A new dict without `meeting_key`, updated with `extra`.
-    """
     r = {k: v for k, v in r.items() if k not in ("meeting_key",)}
     return {**r, **extra}
 
 
 def timing_events(laps, stints, pits, intervals, positions):
-    """Normalize the timing endpoints into typed f1.timing events.
-
-    Each event's `date` is the moment its data becomes known: a lap is dated at its END
-    (start + duration), a stint at the start of its first lap.
-
-    Args:
-        laps: OpenF1 `laps` rows.
-        stints: OpenF1 `stints` rows.
-        pits: OpenF1 `pit` rows.
-        intervals: OpenF1 `intervals` rows (non-numeric gaps become None).
-        positions: OpenF1 `position` rows.
-
-    Returns:
-        The events sorted by `date`.
-    """
-    lap_start = {(l["driver_number"], l["lap_number"]): l["date_start"] for l in laps if l.get("date_start")}
+    """`date` is when the data becomes known: a lap at its end, a stint at the start of its first lap."""
+    lap_start = {(lp["driver_number"], lp["lap_number"]): lp["date_start"] for lp in laps if lp.get("date_start")}
     out = []
-    for l in laps:
-        if not l.get("date_start"):
+    for lp in laps:
+        if not lp.get("date_start"):
             continue
-        end = ts(l["date_start"]) + timedelta(seconds=l.get("lap_duration") or 0)
-        out.append(clean(l, type="lap", date=end.isoformat()))
+        end = ts(lp["date_start"]) + timedelta(seconds=lp.get("lap_duration") or 0)
+        out.append(clean(lp, type="lap", date=end.isoformat()))
     for s in stints:
         d = lap_start.get((s["driver_number"], s["lap_start"]))
         if d:
@@ -232,34 +143,12 @@ def timing_events(laps, stints, pits, intervals, positions):
 
 
 def tagged(topic, rows):
-    """Pair every row with its destination topic.
-
-    A function rather than an inline generator expression, so `topic` is bound per call
-    instead of late-bound inside a loop.
-
-    Args:
-        topic: Kafka topic name.
-        rows: Iterable of rows.
-
-    Returns:
-        A generator of (topic, cleaned row) tuples.
-    """
+    """Bind `topic` per call (a generator expression in a loop would late-bind it)."""
     return ((topic, clean(e)) for e in rows)
 
 
 def stream(session: int, small: dict):
-    """Build the time-ordered event stream of a whole race.
-
-    Uses a k-way merge (heapq.merge) over sources that are each already sorted, so memory
-    stays constant even with millions of telemetry rows.
-
-    Args:
-        session: OpenF1 session key.
-        small: The small endpoints already loaded in memory ({endpoint: rows}).
-
-    Returns:
-        An iterator of (topic, event) tuples ordered by `date`.
-    """
+    """k-way merge of already sorted sources: constant memory even with millions of telemetry rows."""
     timing = timing_events(small["laps"], small["stints"], small["pit"], small["intervals"], small["position"])
     sources = [
         tagged("f1.timing", timing),
@@ -272,36 +161,14 @@ def stream(session: int, small: dict):
 
 # ---------- race lifecycle (pure functions) ----------
 def race_window(meta: dict, race_control: list[dict]) -> tuple[datetime, datetime | None]:
-    """Lights-out time and replay end time of a race.
-
-    Lights out is the "SESSION STARTED" race-control message (the formation lap comes before
-    it); the replay stops AFTER_FLAG of race time after the chequered flag, skipping the
-    cool-down lap.
-
-    Args:
-        meta: OpenF1 session metadata (fallback start: `date_start`).
-        race_control: The race-control rows.
-
-    Returns:
-        (lights_out, stop_at); stop_at is None when there is no chequered flag.
-    """
+    """Lights out is "SESSION STARTED" (the formation lap precedes it); stop AFTER_FLAG after the chequered flag."""
     started = next((ts(r["date"]) for r in race_control if r.get("message") == "SESSION STARTED"), ts(meta["date_start"]))
     flag = next((ts(r["date"]) for r in race_control if "CHEQUERED" in (r.get("message") or "")), None)
     return started, (flag + AFTER_FLAG) if flag else None
 
 
 def suspensions(race_control: list[dict]) -> list[tuple[datetime, datetime]]:
-    """Red-flag suspensions to fast-forward: from RED FLAG to the restart (SESSION STARTED/RESUMED).
-
-    A suspension can last 40 minutes (Monaco 2024): replayed at pace the cars would sit in the pit
-    lane and the UI would look frozen. RED_KEEP is kept at both ends so the flag and the restart are seen.
-
-    Args:
-        race_control: The race-control rows, sorted by date.
-
-    Returns:
-        [(cut_from, cut_to)] race-time intervals that are skipped.
-    """
+    """Red-flag intervals to skip, keeping RED_KEEP at both ends (Monaco 2024 had a 40 min one)."""
     cuts, red = [], None
     for r in race_control:
         if red is None and r.get("flag") == "RED":
@@ -315,30 +182,12 @@ def suspensions(race_control: list[dict]) -> list[tuple[datetime, datetime]]:
 
 
 def race_elapsed(d: datetime, d0: datetime, cuts: list[tuple[datetime, datetime]]) -> float:
-    """Race seconds from `d0` to `d` to replay at pace, excluding the skipped suspensions.
-
-    Args:
-        d: Event time.
-        d0: Time replayed at lights out.
-        cuts: Skipped intervals from `suspensions()`.
-
-    Returns:
-        Elapsed seconds; constant inside a cut, so its events are sent without waiting.
-    """
+    """Race seconds to replay at pace; constant inside a cut, so its events go out without waiting."""
     skipped = sum(((min(d, b) - a).total_seconds() for a, b in cuts if d > a), 0.0)
     return (d - d0).total_seconds() - skipped
 
 
 def weather_at(weather: list[dict], when: datetime) -> dict | None:
-    """Weather reading valid at `when` (the latest one not after it, else the first).
-
-    Args:
-        weather: OpenF1 weather rows, sorted by date.
-        when: Instant of interest.
-
-    Returns:
-        A dict with air/track temperature, humidity, wind and rainfall, or None.
-    """
     if not weather:
         return None
     w = next((r for r in reversed(weather) if ts(r["date"]) <= when), weather[0])
@@ -347,47 +196,42 @@ def weather_at(weather: list[dict], when: datetime) -> dict | None:
 
 
 def race_card(session: int, meta: dict, small: dict) -> dict:
-    """Race description shown before the start and between races (place, date, weather).
-
-    Args:
-        session: OpenF1 session key.
-        meta: Session metadata from `download()`.
-        small: The race's small endpoints ({endpoint: rows}).
-
-    Returns:
-        A JSON-serializable dict: names, place, UTC start, GMT offset, laps and weather at the start.
-    """
     lights_out, _ = race_window(meta, small["race_control"])
     return {
-        "session_key": session, "meeting_name": meta.get("meeting_name"), "official_name": meta.get("meeting_official_name"),
-        "circuit": meta.get("circuit_short_name"), "location": meta.get("location"), "country": meta.get("country_name"),
-        "country_code": meta.get("country_code"), "date_start": lights_out.isoformat(), "gmt_offset": meta.get("gmt_offset"),
-        "laps": max((l["lap_number"] for l in small["laps"]), default=None), "year": meta.get("year"),
+        "session_key": session,
+        "meeting_name": meta.get("meeting_name"),
+        "official_name": meta.get("meeting_official_name"),
+        "circuit": meta.get("circuit_short_name"),
+        "location": meta.get("location"),
+        "country": meta.get("country_name"),
+        "country_code": meta.get("country_code"),
+        "date_start": lights_out.isoformat(),
+        "gmt_offset": meta.get("gmt_offset"),
+        "laps": max((lp["lap_number"] for lp in small["laps"]), default=None),
+        "year": meta.get("year"),
         "weather": weather_at(small["weather"], lights_out),
     }
 
 
 def final_results(positions: dict, drivers: list[dict], best_laps: dict) -> dict:
-    """Final classification from the last known position of every driver.
-
-    Args:
-        positions: {driver_number: last position} as replayed until the end.
-        drivers: OpenF1 driver rows (names, team, colour).
-        best_laps: {driver_number: best lap time in s}.
-
-    Returns:
-        {"classification": [{position, driver_number, name, acronym, team, colour}, ...],
-         "fastest_lap": {driver_number, acronym, time} or None}.
-    """
     info = {d["driver_number"]: d for d in drivers}
-    row = lambda n, pos: {"position": pos, "driver_number": n, "name": info.get(n, {}).get("full_name"),
-                          "last_name": info.get(n, {}).get("last_name"), "acronym": info.get(n, {}).get("name_acronym"),
-                          "team": info.get(n, {}).get("team_name"), "colour": info.get(n, {}).get("team_colour")}
+    row = lambda n, pos: {
+        "position": pos,
+        "driver_number": n,
+        "name": info.get(n, {}).get("full_name"),
+        "last_name": info.get(n, {}).get("last_name"),
+        "acronym": info.get(n, {}).get("name_acronym"),
+        "team": info.get(n, {}).get("team_name"),
+        "colour": info.get(n, {}).get("team_colour"),
+    }
     classification = [row(n, p) for n, p in sorted(positions.items(), key=lambda kv: kv[1])]
     fastest = min(best_laps.items(), key=lambda kv: kv[1], default=None)
-    return {"classification": classification,
-            "fastest_lap": {"driver_number": fastest[0], "acronym": info.get(fastest[0], {}).get("name_acronym"),
-                            "time": fastest[1]} if fastest else None}
+    return {
+        "classification": classification,
+        "fastest_lap": {"driver_number": fastest[0], "acronym": info.get(fastest[0], {}).get("name_acronym"), "time": fastest[1]}
+        if fastest
+        else None,
+    }
 
 
 # ---------- publish ----------
@@ -395,20 +239,7 @@ GLOBAL_TOPICS = ("f1.race_control", "f1.weather", "f1.session")
 
 
 def partition_key(topic: str, event: dict) -> str:
-    """Kafka key that preserves the order consumers rely on.
-
-    Kafka orders messages only within a partition. Per-driver topics are keyed by driver number
-    (each driver's events stay in order). Race-wide topics use one constant key, so the whole
-    sequence lives in a single partition: otherwise a blue flag for car 18 and "CHEQUERED FLAG"
-    could be read back in the wrong order (wrong latest message, wrong safety-car state).
-
-    Args:
-        topic: Destination topic.
-        event: Normalized event.
-
-    Returns:
-        The message key.
-    """
+    """Race-wide topics share one key (one partition, total order); per-driver topics key by driver."""
     return "race" if topic in GLOBAL_TOPICS else str(event.get("driver_number") or "")
 
 
@@ -416,11 +247,6 @@ class Race:
     """Everything needed to replay one race: metadata, small endpoints, card and time window."""
 
     def __init__(self, session: int):
-        """Load (downloading if needed) a race and precompute its card and window.
-
-        Args:
-            session: OpenF1 session key.
-        """
         self.session = session
         self.meta = download(session)
         self.small = {ep: list(read(session, ep)) for ep in SMALL}
@@ -433,39 +259,24 @@ class Conductor:
     """Publishes race data and lifecycle events; waits for the stream processor's handshake."""
 
     def __init__(self):
-        """Create the Kafka producer and a consumer pinned to the end of f1.session."""
         self.p = Producer({"bootstrap.servers": KAFKA, "linger.ms": 20})
         self.c = Consumer({"bootstrap.servers": KAFKA, "group.id": f"replayer-{uuid.uuid4()}", "enable.auto.commit": False})
         self.c.assign([TopicPartition("f1.session", 0, OFFSET_END)])  # only replies sent from now on
 
     def send(self, topic: str, event: dict):
-        """Produce one event with the order-preserving key.
-
-        Args:
-            topic: Destination topic.
-            event: JSON-serializable event.
-        """
         self.p.produce(topic, key=partition_key(topic, event), value=json.dumps(event))
 
     def phase(self, event: dict):
-        """Publish a lifecycle event on f1.session and flush immediately (it drives the UI).
-
-        Args:
-            event: Event with at least `type` and `session_key`.
-        """
+        """Publish a lifecycle event and flush at once (it drives the UI)."""
         self.send("f1.session", event)
         self.p.flush()
         print(f"session event: {event['type']} {event['session_key']}", flush=True)
 
     def wait_ready(self, session: int, timeout: float = 150.0):
-        """Wait until spark-stream confirms it restarted its queries for `session`.
-
-        Args:
-            session: Session the processor must be ready for.
-            timeout: Seconds after which the race starts anyway.
-        """
+        """Wait for spark-stream's processor_ready for `session`; start anyway after `timeout`."""
         deadline = time.time() + timeout
         while time.time() < deadline:
+            HEARTBEAT.touch()
             m = self.c.poll(1.0)
             if m and not m.error():
                 v = json.loads(m.value())
@@ -475,7 +286,7 @@ class Conductor:
         print(f"processor not confirmed for {session} after {timeout:.0f} s: starting anyway", flush=True)
 
     def wait_ui(self):
-        """Block until the gateway reports at least one connected UI, so nobody joins a race in progress."""
+        """Block until the gateway reports a connected UI, so nobody joins a race in progress."""
         shown = False
         while WAIT_UI:
             try:
@@ -486,23 +297,15 @@ class Conductor:
             if not shown:
                 print("system ready: waiting for a UI to connect before starting the race", flush=True)
                 shown = True
-            time.sleep(1)
+            nap(1)
 
     def run(self, race: Race, next_race: Race):
-        """Replay one race through its whole lifecycle.
-
-        Pre-race state (grid, tyres) is fast-forwarded right after `session_start`; the handshake
-        comes after it and means Spark has computed it, so the tower is filled before lights out; telemetry and positions are skipped until lights out.
-
-        Args:
-            race: Race to replay.
-            next_race: Race announced at the end (may be the same one).
-        """
+        """Pre-race state is sent right after session_start; the handshake means Spark computed it, so the tower is filled before lights out."""
         s = race.session
         self.wait_ui()
-        # no start time yet: the UI shows "preparing" until the processor is ready, THEN the countdown runs (event `countdown`)
+        # no start time yet: the UI shows "preparing" until `countdown`
         self.phase({"type": "session_start", "session_key": s, "card": race.card})
-        # after session_start: consumers drop messages older than the announcement (previous playlist laps)
+        # sent after session_start: consumers drop anything older than the announcement
         for d in race.small["drivers"]:
             self.send("f1.drivers", clean(d))
         self.p.flush()
@@ -516,27 +319,28 @@ class Conductor:
             d = ts(e["date"])
             if race.stop_at and d > race.stop_at:
                 break
-            # fast-forward (pre-start state, red-flag suspensions): high-frequency data is skipped
+            if d < start and e.get("type") == "interval":
+                continue  # formation-lap gaps (up to a minute) would show on the grid before lights out
+            # high-frequency data is skipped before lights out and inside red-flag cuts
             if (d < start or any(a < d < b for a, b in race.cuts)) and topic in ("f1.location", "f1.telemetry"):
                 if topic == "f1.location" and d < start:
-                    grid[e["driver_number"]] = e  # last pre-start position: the cars sit on the grid during the countdown
+                    grid[e["driver_number"]] = e  # cars sit on the grid during the countdown
                 continue
             if d >= start:
                 if not started:
-                    # the whole pre-start state has been sent: Spark answers once it has computed it (grid on screen)
                     self.p.flush()
-                    self.wait_ready(s)  # whatever Spark needs to warm up happens here, before anything is promised to the viewer
+                    self.wait_ready(s)
                     for g in grid.values():
                         self.send("f1.location", g)
                     self.p.flush()
                     self.phase({"type": "countdown", "session_key": s, "start_in": PRE_START})
-                    time.sleep(PRE_START)  # countdown and start lights
-                    self.wait_ui()  # nobody watching (e.g. a page reload at this very moment): hold the start
+                    nap(PRE_START)  # countdown and start lights
+                    self.wait_ui()  # nobody watching (page reload): hold the start
                     self.phase({"type": "race_start", "session_key": s})
                     started, t0, d0 = True, time.monotonic(), d
                 wait = t0 + race_elapsed(d, d0, race.cuts) / SPEED - time.monotonic()
                 if wait > 0:
-                    time.sleep(wait)
+                    nap(wait)
             if topic == "f1.timing" and e.get("type") == "position":
                 positions[e["driver_number"]] = e["position"]
             if topic == "f1.timing" and e.get("type") == "lap" and e.get("lap_duration"):
@@ -549,13 +353,11 @@ class Conductor:
                 print(f"[{s}] sent {sent} @ {e['date']}", flush=True)
         self.p.flush()
         results = final_results(positions, race.small["drivers"], best)
-        self.phase({"type": "session_end", "session_key": s, "card": race.card, **results,
-                    "next": next_race.card, "next_in": INTERMISSION})
-        time.sleep(INTERMISSION)
+        self.phase({"type": "session_end", "session_key": s, "card": race.card, **results, "next": next_race.card, "next_in": INTERMISSION})
+        nap(INTERMISSION)
 
 
 def main():
-    """Download every race of the playlist, then replay them in an endless loop."""
     races = [Race(s) for s in RACES]
     print("playlist: " + ", ".join(f"{r.session} {r.meta['circuit_short_name']}" for r in races) + f" | x{SPEED}", flush=True)
     conductor = Conductor()

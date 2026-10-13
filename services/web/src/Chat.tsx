@@ -9,7 +9,6 @@ export default function Chat() {
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
 
-  /** Sends a question and appends the answer (or an error) to the conversation. */
   async function ask(question: string) {
     if (!question.trim() || busy) return;
     setMsgs((m) => [...m, { who: "me", text: question }]);
@@ -17,7 +16,9 @@ export default function Chat() {
     setBusy(true);
     try {
       const r = await fetch("/api/ask", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }),
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question }),
       }).then((r) => r.json());
       setMsgs((m) => [...m, { who: "ai", text: r.answer ?? r.error, source: r.source }]);
     } catch {
@@ -31,15 +32,38 @@ export default function Chat() {
     <article className="card chat">
       <h2>Radio box</h2>
       <div className="msgs">
-        {!msgs.length && <div className="suggest">{SUGGEST.map((s) => <button key={s} onClick={() => ask(s)}>{s}</button>)}</div>}
+        {!msgs.length && (
+          <div className="suggest">
+            {SUGGEST.map((s) => (
+              <button type="button" key={s} onClick={() => ask(s)}>
+                {s}
+              </button>
+            ))}
+          </div>
+        )}
         {msgs.map((m, i) => (
-          <div key={i} className={`msg ${m.who}`}>{m.text}{m.source && m.source !== "llm" && <span className="badge">{m.source === "template" ? "auto" : m.source}</span>}</div>
+          <div key={i} className={`msg ${m.who}`}>
+            {m.text}
+            {m.source && m.source !== "llm" && <span className="badge">{m.source === "template" ? "auto" : m.source}</span>}
+          </div>
         ))}
         {busy && <div className="msg ai wait">Il box sta guardando i dati…</div>}
       </div>
-      <form onSubmit={(e) => { e.preventDefault(); ask(q); }}>
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chiedi al race engineer…" aria-label="Domanda al race engineer" />
-        <button disabled={busy}>Invia</button>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          ask(q);
+        }}
+      >
+        <input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="Chiedi al race engineer…"
+          aria-label="Domanda al race engineer"
+        />
+        <button type="button" disabled={busy}>
+          Invia
+        </button>
       </form>
     </article>
   );

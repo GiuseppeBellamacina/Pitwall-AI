@@ -4,28 +4,18 @@
 The public tool functions (TOOLS) are passed to ollama, which builds each tool's JSON schema
 from its signature and Google-style docstring, so those docstrings are LLM-facing.
 """
+
 from collections import deque
 
 STATE = {"drivers": {}, "cars": {}, "race_control": deque(maxlen=8), "best": None}
 
 
 def reset():
-    """Empty the materialized view: a new session (race) is starting."""
     STATE.update(drivers={}, cars={}, race_control=deque(maxlen=8), best=None)
 
 
 def apply(topic: str, v: dict) -> list[dict]:
-    """Fold one Kafka message into STATE.
-
-    Args:
-        topic: Source topic of the message.
-        v: Decoded message payload.
-
-    Returns:
-        The events worth narrating: Spark's f1.events as-is, plus derived global events
-        (`fastest_lap`, and `race_control` for safety car, session status, red/chequered
-        flags and penalties).
-    """
+    """Fold one Kafka message into STATE; returns the events worth narrating."""
     if topic == "f1.drivers":
         STATE["drivers"][v["driver_number"]] = v
     elif topic == "f1.insights":
@@ -46,40 +36,16 @@ def apply(topic: str, v: dict) -> list[dict]:
 
 
 def name(n) -> str:
-    """Return a driver's three-letter acronym.
-
-    Args:
-        n: Driver number.
-
-    Returns:
-        The acronym (e.g. "LEC"), or "#<n>" if the driver is unknown.
-    """
     d = STATE["drivers"].get(n)
     return d["name_acronym"] if d else f"#{n}"
 
 
 def surname(n) -> str:
-    """Return a driver's surname, falling back to the acronym.
-
-    Args:
-        n: Driver number.
-
-    Returns:
-        The surname (e.g. "Leclerc"), or the result of `name(n)`.
-    """
     d = STATE["drivers"].get(n)
     return d["last_name"] if d and d.get("last_name") else name(n)
 
 
 def resolve(driver: str):
-    """Resolve a free-form driver reference to a driver number.
-
-    Args:
-        driver: Number (optionally "#"-prefixed), acronym or part of the full name.
-
-    Returns:
-        The driver number, or None if no driver matches.
-    """
     q = str(driver).strip().lower().lstrip("#")
     for n, d in STATE["drivers"].items():
         if q in (str(n), d["name_acronym"].lower()) or q in d["full_name"].lower():
@@ -88,28 +54,27 @@ def resolve(driver: str):
 
 
 def _row(n):
-    """Build the flat, LLM-friendly summary of one driver.
-
-    Args:
-        n: Driver number.
-
-    Returns:
-        A dict with position, gaps, tyres, lap times, pace, degradation and strategy flags.
-    """
     c = STATE["cars"].get(n, {})
-    return {"pos": c.get("pos"), "driver": name(n), "surname": surname(n), "team": STATE["drivers"].get(n, {}).get("team_name"),
-            "gap_to_leader": c.get("gap"), "interval_ahead": c.get("interval"), "compound": c.get("compound"),
-            "tyre_age": c.get("tyre_age"), "pit_stops": c.get("pits", 0), "last_lap": c.get("last"),
-            "best_lap": c.get("best"), "pace_5_laps": c.get("pace"), "degradation_s_per_lap": c.get("deg"),
-            "pit_probability": c.get("pit_prob"), "undercut_window": c.get("undercut")}
+    return {
+        "pos": c.get("pos"),
+        "driver": name(n),
+        "surname": surname(n),
+        "team": STATE["drivers"].get(n, {}).get("team_name"),
+        "gap_to_leader": c.get("gap"),
+        "interval_ahead": c.get("interval"),
+        "compound": c.get("compound"),
+        "tyre_age": c.get("tyre_age"),
+        "pit_stops": c.get("pits", 0),
+        "last_lap": c.get("last"),
+        "best_lap": c.get("best"),
+        "pace_5_laps": c.get("pace"),
+        "degradation_s_per_lap": c.get("deg"),
+        "pit_probability": c.get("pit_prob"),
+        "undercut_window": c.get("undercut"),
+    }
 
 
 def standings_rows():
-    """Return all drivers with insights, ordered by position.
-
-    Returns:
-        A list of `_row` dicts; drivers without a position go last.
-    """
     return sorted((_row(n) for n in STATE["cars"]), key=lambda r: r["pos"] or 99)
 
 
@@ -161,9 +126,11 @@ def strategy_alerts() -> dict:
         Three lists of driver rows: undercut, tyres_dropping, likely_to_pit.
     """
     rows = standings_rows()
-    return {"undercut": [r for r in rows if r["undercut_window"]],
-            "tyres_dropping": [r for r in rows if (r["degradation_s_per_lap"] or 0) > 0.1],
-            "likely_to_pit": [r for r in rows if (r["pit_probability"] or 0) > 0.5]}
+    return {
+        "undercut": [r for r in rows if r["undercut_window"]],
+        "tyres_dropping": [r for r in rows if (r["degradation_s_per_lap"] or 0) > 0.1],
+        "likely_to_pit": [r for r in rows if (r["pit_probability"] or 0) > 0.5],
+    }
 
 
 TOOLS = [get_standings, get_driver, compare_drivers, strategy_alerts]

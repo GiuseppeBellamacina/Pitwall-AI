@@ -6,6 +6,7 @@ dependencies = ["pyspark>=4.0,<4.1", "pandas>=2.2", "pyarrow>=16", "confluent-ka
 
 [dependency-groups]
 test = ["pytest>=8"]
+dev = ["ruff>=0.14"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

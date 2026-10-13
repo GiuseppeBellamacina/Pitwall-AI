@@ -57,7 +57,7 @@ Goal: backend on a server/PC, UI from any other PC, with no heavy work on the cl
   - Kafka UI, Kibana and Elasticsearch bind to `127.0.0.1` (`ADMIN_BIND`); only port 3000 (`UI_PORT`) is public.
   - `BASIC_AUTH` is optional, for public exposure; verified 401/200 on HTTP and on the WebSocket.
   - WebSocket compression is on; versioned assets are served as immutable.
-- **Linux scripts:** `start.sh`, `replay.sh`, `stop.sh` mirror the PowerShell ones. They are executable in git and were tested from Git Bash.
+- **Scripts:** PowerShell only (`start.ps1`, `replay.ps1`, `stop.ps1`); the Linux `.sh` twins were removed, use `docker compose` directly.
 - **Remaining startup cost on the client** is shader compilation plus texture upload. In headless tests it is inflated by software rendering (~1.8 s high, ~1.0 s low); on a real GPU it is much lower. Option if ever needed: KTX2/Basis textures and Draco for the GLB.
 
 ## UI states and favicon (2026-10-02)
@@ -86,7 +86,7 @@ Goal: backend on a server/PC, UI from any other PC, with no heavy work on the cl
 
 Goal: a TV-style endless broadcast. Races play one after the other with race card, start lights, chequered flag and winner screen, and **no service is restarted between races**.
 
-- **Config:** `RACES=9590,9515,9523` (Monza, Imola, Monaco 2024), `PRE_START=30`, `INTERMISSION=45`. `SESSION_KEY` is gone. `replay.ps1 -Session` / `replay.sh --session` now write `RACES` (one key or a comma list). The replayer downloads all races at startup (plus `meeting.json` for the GP name).
+- **Config:** `RACES=9590,9515,9523` (Monza, Imola, Monaco 2024), `PRE_START=30`, `INTERMISSION=45`. `SESSION_KEY` is gone. `replay.ps1 -Session` now write `RACES` (one key or a comma list). The replayer downloads all races at startup (plus `meeting.json` for the GP name).
 - **Control topic `f1.session`** (1 partition, 1 day), event choreography:
 
   | Event | From | Content |
@@ -121,7 +121,7 @@ End to end at `SPEED=40`, `PRE_START=15`, `INTERMISSION=20`: Monaco â†’ Monza â†
 Done on the RTX 4070 SUPER PC (12 GB), all verified by logs, tests and API checks (not by eye: no browser was available).
 
 **Start-up and lifecycle**
-- `start.ps1` waits for **everything** (containers healthy, init jobs done, gateway, `tts ready`, 3D scene of every race) and only then opens the browser. `start.sh` does not yet (TODO).
+- `start.ps1` waits for **everything** (containers healthy, init jobs done, gateway, `tts ready`, 3D scene of every race) and only then opens the browser.
 - **Gate:** the replayer waits for a connected UI (`WAIT_UI`, gateway `GET /ui`) before each `session_start`, and again right before `race_start`.
 - **Countdown after readiness:** `session_start` has no start time ("preparing" in the UI); after `processor_ready` the replayer publishes the grid positions and a new `countdown` event (`PRE_START` = 30 s). The cold Spark warm-up no longer eats the countdown.
 - Playlist order: Monza, Imola, Monaco. `.env.example` lists every variable with its default (`WAIT_UI`, `LLM_TIMEOUT`, `COMMENTARY_BATCH`, `VOICE_RATE`, `TTS_EXAGGERATION=0.7`...).
@@ -183,7 +183,7 @@ Done on the RTX 4070 SUPER PC (12 GB), all verified by logs, tests and API check
    - session selector in the UI (the gateway already keeps the last 3 sessions);
    - a larger LLM for commentary only if VRAM allows (the 4B-class model still invents small details).
 
-Closed in iteration 5 (second pass): Kibana now has Lens charts (tyre degradation per driver, pit probability per driver, events per type) on the dashboard, imported from `kibana-objects.ndjson` (the Lens objects need `typeMigrationVersion: 8.9.0` or Kibana fails the import with a 500); `start.sh` has the same readiness waits, voice line and browser opening as `start.ps1` (tested: it waited for the cold start of the whole stack, including the 3D scene).
+Closed in iteration 5 (second pass): Kibana now has Lens charts (tyre degradation per driver, pit probability per driver, events per type) on the dashboard, imported from `kibana-objects.ndjson` (the Lens objects need `typeMigrationVersion: 8.9.0` or Kibana fails the import with a 500).
 
 ## Key files
 - `services/replayer/main.py`: `Conductor.run()` (race lifecycle), `race_window()`, `race_card()`, `final_results()`.
