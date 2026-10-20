@@ -1,6 +1,9 @@
 # PitWall AI
 
 An **AI Formula 1 race engineer**, real-time and fully local.
+
+![PitWall AI](assets/screenshot.png)
+
 It replays a playlist of real Grands Prix (OpenF1 data) in an endless loop through a Docker microservice pipeline:
 - each race has a pre-race card with start lights, then a winner screen and the next race, with no service restarted in between;
 - the race runs **in the real place**, rebuilt in 3D from satellite imagery, terrain and real buildings, with a TV-style camera director;
