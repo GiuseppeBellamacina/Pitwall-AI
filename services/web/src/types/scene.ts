@@ -2,6 +2,16 @@
 
 type Corner = { number: number; x: number; y: number; angle: number; name?: string };
 
+/** Learned by `geo` from the cars: which side of the track the pit lane is on, where, and where the finish line is. */
+export type PitLane = {
+  finish: number | null; // outline index of the start/finish line
+  side?: 1 | -1; // +1: right of the direction of travel (increasing outline index)
+  inner?: number; // metres from the centre line: nearest and farthest car in the lane
+  outer?: number;
+  start?: number; // outline index range of the lane, may wrap around the end of the outline
+  end?: number;
+};
+
 /** Circuit scene produced by the `geo` service. */
 export type Scene = {
   circuit: {
@@ -13,6 +23,7 @@ export type Scene = {
     pitLoss: { normal: number; sc: number; vsc: number };
     lapMeters: number;
     raceLaps: number;
+    pitLane?: PitLane | null;
   };
   geo?: {
     lat: number;

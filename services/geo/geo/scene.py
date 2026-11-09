@@ -9,6 +9,7 @@ import numpy as np
 from PIL import Image
 
 from geo.buildings import building_height, buildings_glb
+from geo.clearing import clear_trees
 from geo.config import ATTRIBUTION, ELEV, GRID, MARGIN, SAT_ZOOM
 from geo.geometry import Frame, densify, nearest
 from geo.registration import icp
@@ -201,7 +202,7 @@ def client_payload(scene: dict, cache: Path) -> bytes:
         geo = {k: v for k, v in geo.items() if k not in ("buildings", "woods")}
         geo.update(
             elev=ELEV,
-            trees=tree_spots(scene["geo"]),
+            trees=clear_trees(scene, tree_spots(scene["geo"])),
             buildingsUrl=f"/api/buildings.glb?{q}",
             satellite=f"/api/satellite.jpg?{q}",
             satelliteLow=f"/api/satellite-low.jpg?{q}",

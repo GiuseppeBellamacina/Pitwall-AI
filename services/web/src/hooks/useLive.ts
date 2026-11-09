@@ -1,7 +1,17 @@
 // Live race state: one WebSocket to the gateway, reconnecting with backoff, reduced into a single state object.
 
 import { useEffect, useReducer, useState } from "react";
+import { ghostMotion, motion } from "../lib/motion";
+import { fillPositions } from "../lib/strategy";
 import type { Commentary, Driver, Ghost, Insight, Lifecycle, Loc, Telemetry, Weather } from "../types/race";
+
+/** A ghost point as a motion sample: `t` is the race time (ms) of the car sample it was computed for. */
+const ghostSample = (g: { driver_number: number; t: number; x: number; y: number }) => ({
+  driver_number: g.driver_number,
+  date: new Date(g.t).toISOString(),
+  x: g.x,
+  y: g.y,
+});
 
 /** Live race state, built from the gateway snapshot and WebSocket updates. */
 type State = {
@@ -58,7 +68,14 @@ function reducer(s: State, m: { topic: string; data: any }): State {
       return { ...s, connected: d };
     // a snapshot replaces everything: it is also broadcast when a new race starts
     case "snapshot":
-      return { ...initial, connected: s.connected, audio: s.audio, ...d, lifecycle: localLife(d.lifecycle, s.lifecycle) };
+      return {
+        ...initial,
+        connected: s.connected,
+        audio: s.audio,
+        ...d,
+        insights: fillPositions(d.insights ?? {}),
+        lifecycle: localLife(d.lifecycle, s.lifecycle),
+      };
     case "lifecycle":
       return { ...s, lifecycle: localLife(d, s.lifecycle) };
     case "track":
@@ -66,7 +83,7 @@ function reducer(s: State, m: { topic: string; data: any }): State {
     case "f1.drivers":
       return { ...s, drivers: { ...s.drivers, [d.driver_number]: d } };
     case "f1.insights":
-      return { ...s, insights: { ...s.insights, [d.driver_number]: d } };
+      return { ...s, insights: fillPositions({ ...s.insights, [d.driver_number]: d }) };
     case "f1.commentary":
       return { ...s, commentary: keepLast(s.commentary, d, 40) };
     case "f1.race_control":
@@ -108,7 +125,19 @@ export function useLive() {
         dispatch({ topic: "connected", data: true });
         setLink({ everConnected: true, failures: 0, retryAt: null });
       };
-      ws.onmessage = (e) => dispatch(JSON.parse(e.data));
+      ws.onmessage = (e) => {
+        const m = JSON.parse(e.data);
+        // the 3D view draws the cars from their recorded positions (lib/motion), not from the latest state
+        if (m.topic === "f1.location") motion.push(m.data, performance.now());
+        else if (m.topic === "ghost") ghostMotion.push(m.data.map(ghostSample), performance.now());
+        else if (m.topic === "snapshot") {
+          motion.reset(); // a new race, or the first message after connecting: start from the last known positions
+          ghostMotion.reset();
+          motion.push(Object.values(m.data.locations ?? {}), performance.now());
+          motion.assumeStopped(m.data.retired ?? []);
+        }
+        dispatch(m);
+      };
       ws.onclose = () => {
         dispatch({ topic: "connected", data: false });
         if (closed) return;

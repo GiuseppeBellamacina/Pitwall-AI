@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { fmtGap, fmtLap } from "../lib/format";
+import { retired } from "../lib/motion";
 import { findBattles, predictedOrder } from "../lib/strategy";
 import type { Driver, Insight } from "../types/race";
 
@@ -71,21 +72,30 @@ export default function Tower({ insights, drivers, selected, onSelect, raceLaps,
         {order.map(({ r, pos, delta }) => {
           const d = drivers[r.driver_number];
           const sel = r.driver_number === selected;
+          const out = retired(r.driver_number); // off the map: marked in red here
           return (
             <li key={r.driver_number}>
               <button
                 type="button"
-                className={`row ${sel ? "sel" : ""} ${fight.has(r.driver_number) ? "fight" : ""}`}
+                className={`row ${sel ? "sel" : ""} ${out ? "out" : ""} ${fight.has(r.driver_number) ? "fight" : ""}`}
                 onClick={() => onSelect(r.driver_number)}
                 aria-pressed={sel}
-                title={sel ? "Clicca di nuovo per smettere di seguirlo" : `Segui ${d?.full_name ?? r.driver_number}`}
+                title={
+                  out
+                    ? `${d?.full_name ?? r.driver_number}: ritirato (fermo da oltre 2 minuti)`
+                    : sel
+                      ? "Clicca di nuovo per smettere di seguirlo"
+                      : `Segui ${d?.full_name ?? r.driver_number}`
+                }
               >
                 <span className="pos">{pos}</span>
                 <span className="who" style={{ ["--team" as string]: `#${d?.team_colour ?? "888"}` }}>
                   <b>{d?.name_acronym ?? r.driver_number}</b>
                 </span>
                 <span className="gap" title={r.interval != null && r.pos > 1 ? `${r.interval.toFixed(1)}s dall'auto davanti` : undefined}>
-                  {mode === "live" ? (
+                  {out ? (
+                    "RIT"
+                  ) : mode === "live" ? (
                     r.pos === 1 ? (
                       "Leader"
                     ) : (

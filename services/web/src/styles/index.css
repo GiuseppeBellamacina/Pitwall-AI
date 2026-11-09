@@ -13,3 +13,5 @@
 @import "./map-overlays.css";
 @import "./tower-skeleton.css";
 @import "./race.css";
+@import "./minimap.css";
+@import "./ghost-toggle.css";

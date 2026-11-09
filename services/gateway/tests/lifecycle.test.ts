@@ -1,7 +1,7 @@
 import { beforeEach, expect, test } from "bun:test";
 import { apply } from "../src/state/apply";
 import { lifecycle } from "../src/state/lifecycle";
-import { isStale, locations, recent, remember, S, startedAt, viewOf, views } from "../src/state/store";
+import { isStale, locations, recent, remember, S, snapshot, startedAt, viewOf, views } from "../src/state/store";
 
 beforeEach(() => {
   views.clear();
@@ -40,10 +40,32 @@ test("lifecycle goes prestart -> racing -> finished with the next-race timer", (
   expect(S.life.nextAt).toBe(145_000);
 });
 
-test("positions are conflated per driver and only for the current session", () => {
+test("every position of the interval is kept per driver, only for the current session", () => {
   const loc = (n: number, x: number) => ({ driver_number: n, date: "2024-01-01T00:00:00Z", x, y: 0, z: 0 });
   apply("f1.location", loc(1, 1), viewOf(1), true);
   apply("f1.location", loc(1, 2), viewOf(1), true);
   apply("f1.location", loc(2, 9), viewOf(2), false);
-  expect([...locations.values()].map((l) => l.x)).toEqual([2]);
+  expect([...locations.values()].flat().map((l) => l.x)).toEqual([1, 2]); // driver 2 is not the current session
+});
+
+test("a car standing still for two minutes of race time is listed as retired in the snapshot, unless the race is suspended", () => {
+  lifecycle({ type: "session_start", session_key: 1 }, 1000);
+  const at = (sec: number, x = 100) => ({
+    driver_number: 11,
+    date: new Date(Date.UTC(2024, 4, 26, 13, 0, sec)).toISOString(),
+    x,
+    y: 0,
+    z: 0,
+  });
+  const view = viewOf(1);
+  for (const sec of [0, 60, 119]) apply("f1.location", at(sec), view, true);
+  expect(snapshot().retired).toEqual([]);
+  apply("f1.location", at(125), view, true);
+  expect(snapshot().retired).toEqual([11]);
+  expect("still" in snapshot()).toBe(false); // internal bookkeeping stays on the server
+  apply("f1.location", at(130, 900), view, true); // drives off
+  expect(snapshot().retired).toEqual([]);
+  view.raceControl.push({ message: "RED FLAG" });
+  for (const sec of [200, 400, 600]) apply("f1.location", at(sec, 900), view, true);
+  expect(snapshot().retired).toEqual([]); // red flag: everybody waits
 });

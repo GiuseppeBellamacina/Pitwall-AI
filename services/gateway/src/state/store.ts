@@ -12,13 +12,15 @@ export const newView = (): View => ({
   track: [],
   trackDriver: null,
   ghosts: new Ghosts(),
+  still: {},
   locations: {},
 });
 
 export const views = new Map<number, View>();
 // Kafka timestamp of the latest session_start per session: older messages of that key are a previous playlist loop.
 export const startedAt = new Map<number, number>();
-export const locations = new Map<number, any>(); // conflation: only the latest position per driver
+export const MAX_SAMPLES = 8; // positions kept per driver between two sends: the UI interpolates between them, so none is dropped
+export const locations = new Map<number, any[]>(); // positions since the last send, oldest first
 export const telemetry = new Map<number, any>(); // same for telemetry (onboard HUD)
 /** Mutable scalars, wrapped so every module sees the same values. */
 export const S = {
@@ -53,9 +55,29 @@ export function viewOf(session: number) {
   return v;
 }
 
+export const RETIRED_MS = 120_000; // race time standing still before a car counts as out of the race (crash site, retirement)
+export const MOVED = 20; // F1 units (2 m): less than this is standing still
+
+/** True between a red flag and the restart: every car waits, nobody is out. */
+export const suspended = (view: View) => {
+  for (const { message: m } of [...view.raceControl].reverse()) {
+    if (m === "RED FLAG") return true;
+    if (m === "SESSION STARTED" || m === "SESSION RESUMED") return false;
+  }
+  return false;
+};
+
+/** Drivers that have been standing still long enough to be out of the race. */
+export function retiredOf(view: View): number[] {
+  if (suspended(view)) return [];
+  return Object.entries(view.still)
+    .filter(([n, ref]) => Date.parse(view.locations[Number(n)]?.date) - ref.t > RETIRED_MS)
+    .map(([n]) => Number(n));
+}
+
 /** Snapshot sent to new clients and broadcast when a new session starts. */
 export function snapshot() {
   const v = S.life.session != null ? viewOf(S.life.session) : newView();
-  const { ghosts: _g, trackDriver: _t, ...data } = v;
-  return { ...data, lifecycle: { ...S.life, serverNow: Date.now() } };
+  const { ghosts: _g, trackDriver: _t, still: _s, ...data } = v;
+  return { ...data, retired: retiredOf(v), lifecycle: { ...S.life, serverNow: Date.now() } };
 }

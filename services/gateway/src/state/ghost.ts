@@ -25,11 +25,11 @@ export class Ghosts {
     if (pts.length > 50) this.best.set(n, { dur, pts });
   }
 
-  /** Ghost = best lap interpolated at the elapsed time; delta = elapsed minus the best lap's time at the point nearest to the car. */
-  position(n: number) {
+  /** Ghost = best lap interpolated at the elapsed time (of the latest sample, or of `sample`: the UI wants one ghost point per car sample); delta = elapsed minus the best lap's time at the point nearest to the car. */
+  position(n: number, sample?: P) {
     const best = this.best.get(n),
       ls = this.lapStart.get(n),
-      last = this.buf.get(n)?.at(-1);
+      last = sample ?? this.buf.get(n)?.at(-1);
     if (!best || ls == null || !last) return null;
     const el = (last.t - ls) / 1000;
     if (el < 0 || el > best.dur * 1.3) return null; // slow lap (pit, safety car): no ghost
@@ -50,7 +50,7 @@ export class Ghosts {
     }
     const delta = el - near.t;
     if (Math.abs(delta) > 6) return null; // not comparable (pit exit, traffic, flags)
-    return { driver_number: n, x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, delta: +delta.toFixed(2) };
+    return { driver_number: n, t: last.t, x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, delta: +delta.toFixed(2) };
   }
 
   drivers() {

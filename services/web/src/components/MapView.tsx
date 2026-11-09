@@ -21,6 +21,7 @@ type Props = {
   onPick: (n: number | null) => void;
   battles: Battle[];
   cam: CamMode;
+  ghost: boolean; // show the best-lap ghost car of the selected driver
   onShot: (label: string) => void;
 };
 
@@ -37,6 +38,7 @@ export default function MapView({
   onPick,
   battles,
   cam,
+  ghost,
   onShot,
 }: Props) {
   if (view !== "3d") {
@@ -97,7 +99,7 @@ export default function MapView({
           battles={battles}
           camMode={cam}
           onShot={onShot}
-          ghost={selected != null ? (s.ghosts[selected] ?? null) : null}
+          ghost={ghost && selected != null ? (s.ghosts[selected] ?? null) : null}
         />
       </Suspense>
     </ErrorBoundary>

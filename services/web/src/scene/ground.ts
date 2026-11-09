@@ -7,6 +7,30 @@ import { TRACK_W } from "./constants";
 /** Scale (meters per F1 unit) and terrain height sampler in F1 coordinates. */
 export type Ground = { S: number; height: (x: number, y: number) => number };
 
+const ROAD_SIGMA = 45; // metres: attenuates anything shorter than ~100 m by more than 50x, keeps real slopes
+
+/** Gaussian low-pass of `values` (one per outline point) along the closed outline; `sigma` in metres, `S` metres per F1 unit. */
+export function smoothAlong(values: number[], outline: number[][], S: number, sigma: number): number[] {
+  const n = values.length;
+  const gap = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[1] - b[1]) * S;
+  const at = [0]; // distance along the outline of each point
+  for (let i = 1; i < n; i++) at.push(at[i - 1] + gap(outline[i - 1], outline[i]));
+  const length = at[n - 1] + gap(outline[n - 1], outline[0]);
+  return values.map((_, i) => {
+    let sum = 0,
+      weights = 0;
+    for (let k = 0; k < n; k++) {
+      const d0 = Math.abs(at[k] - at[i]),
+        d = Math.min(d0, length - d0); // the circuit is a loop
+      if (d > 3 * sigma) continue;
+      const w = Math.exp(-(d * d) / (2 * sigma * sigma));
+      sum += w * values[k];
+      weights += w;
+    }
+    return sum / weights;
+  });
+}
+
 /** Terrain height (m) at an F1 point; near the track it is blended to a level road profile, since the ~25 m terrain cells would tilt the road across its width. */
 export function ground(scene: Scene | null): Ground {
   const S = scene?.geo?.scale ?? 0.1;
@@ -31,13 +55,14 @@ export function ground(scene: Scene | null): Ground {
   const o = scene!.circuit.outline,
     n = o.length;
   if (n < 3) return { S, height: base };
-  // road profile: terrain height under the centre line, smoothed over +-6 points (~30 m)
-  const raw = o.map(([x, y]) => base(x, y));
-  const road = raw.map((_, i) => {
-    let s = 0;
-    for (let d = -6; d <= 6; d++) s += raw[(i + d + n) % n];
-    return s / 13;
-  });
+  // road profile: terrain height under the centre line, low-passed along the track. The elevation data is whole metres sampled every
+  // ~40 m, so the raw profile climbs in steps; a box average does not remove them, a Gaussian does (the cars would climb stairs).
+  const road = smoothAlong(
+    o.map(([x, y]) => base(x, y)),
+    o,
+    S,
+    ROAD_SIGMA,
+  );
   const CELL = 40 / S; // spatial buckets of 40 m, in F1 units
   const buckets = new Map<string, number[]>();
   o.forEach(([x, y], i) => {

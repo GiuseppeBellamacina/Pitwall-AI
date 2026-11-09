@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { audioScene } from "./audio/scene";
+import { sound } from "./audio/sound";
 import Chat from "./components/Chat";
 import CommentaryCard from "./components/CommentaryCard";
 import { FullScreen } from "./components/FullScreen";
@@ -6,6 +8,7 @@ import Header from "./components/Header";
 import Hud from "./components/Hud";
 import LapChart from "./components/LapChart";
 import MapView from "./components/MapView";
+import MiniMap from "./components/MiniMap";
 import PitSim from "./components/PitSim";
 import { FLAG_MS } from "./components/race/constants";
 import RaceScreens from "./components/race/RaceScreens";
@@ -14,10 +17,12 @@ import Toolbar from "./components/Toolbar";
 import Tower from "./components/Tower";
 import { useCountdown } from "./hooks/useCountdown";
 import { useLive } from "./hooks/useLive";
+import { useRaceCues } from "./hooks/useRaceCues";
 import { useScene } from "./hooks/useScene";
 import { useVoice } from "./hooks/useVoice";
+import { motion } from "./lib/motion";
 import { save, saved } from "./lib/prefs";
-import { findBattles, neutralization } from "./lib/strategy";
+import { findBattles, neutralization, redFlag } from "./lib/strategy";
 import { hasWebGL } from "./lib/webgl";
 import type { CamMode, Quality } from "./track3d/types";
 
@@ -49,7 +54,30 @@ export default function App() {
     setCam(c);
     save("cam", c);
   };
+  const [ghost, setGhost] = useState(saved("ghost", "on") === "on");
+  const pickGhost = (on: boolean) => {
+    setGhost(on);
+    save("ghost", on ? "on" : "off");
+  };
+  const [soundOn, setSoundOn] = useState(false);
+  const toggleSound = async () => {
+    // the browser lets the sound start only inside a click: this is the click
+    if (soundOn) {
+      sound.disable();
+      setSoundOn(false);
+      return;
+    }
+    try {
+      await sound.enable();
+      setSoundOn(true);
+    } catch (e) {
+      console.error("sound: the engine could not be loaded", e);
+    }
+  };
+  audioScene.telemetry = s.telemetry; // the engine sounds follow the telemetry of the followed driver and of the cars nearby
+  useRaceCues(life);
   const [shot, setShot] = useState("");
+  motion.suspended = redFlag(s.raceControl); // under a red flag every car stands still: nobody is retired
   const { voice, spoken, toggleVoice } = useVoice(s.audio);
   useEffect(() => {
     setSelected(null);
@@ -135,6 +163,10 @@ export default function App() {
           followName={s.drivers[focus ?? -1]?.name_acronym ?? ""}
           cam={cam}
           onCam={pickCam}
+          ghost={ghost}
+          onGhost={pickGhost}
+          sound={soundOn}
+          onSound={toggleSound}
         />
         {podiumTime ? null : (
           <MapView
@@ -149,8 +181,12 @@ export default function App() {
             onPick={choose}
             battles={duels}
             cam={cam}
+            ghost={ghost}
             onShot={setShot}
           />
+        )}
+        {view === "3d" && !podiumTime && (
+          <MiniMap scene={scene} track={s.track} locations={s.locations} drivers={s.drivers} selected={selected} onPick={choose} />
         )}
         {follow && view === "3d" && shot && <p className="shot">{shot}</p>}
         <RaceScreens life={life} weather={weather} drivers={s.drivers} />

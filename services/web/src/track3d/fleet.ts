@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { ghostMotion, motion, retired } from "../lib/motion";
 import { makeCar, TYRE_COLOR } from "../scene/car";
 import type { Ground } from "../scene/ground";
 import { onGround, tilt } from "../scene/ground";
@@ -34,6 +35,11 @@ export class Fleet {
     return [...this.cars.values()].map((c) => c.obj);
   }
 
+  /** Where the cars are on the ground (world metres), for the free-camera sound; retired cars make no noise. */
+  positions() {
+    return [...this.cars.entries()].map(([id, c]) => ({ id, x: c.obj.position.x, z: c.obj.position.z }));
+  }
+
   /** The car the camera should look at: the selected driver, else the leader. */
   focus(p: Props) {
     return this.cars.get(p.selected ?? leaderOf(p.insights) ?? -1);
@@ -55,6 +61,13 @@ export class Fleet {
     const leaderNow = leaderOf(p.insights);
     for (const l of Object.values(p.locations)) {
       let car = cars.get(l.driver_number);
+      if (retired(l.driver_number)) {
+        if (car) {
+          scene.remove(car.obj);
+          cars.delete(l.driver_number);
+        }
+        continue;
+      }
       const d = p.drivers[l.driver_number],
         sig = `${d?.team_colour}|${d?.name_acronym}`;
       if (car && car.sig !== sig) {
@@ -63,24 +76,18 @@ export class Fleet {
         car = undefined;
       } // driver data arrived late or changed: rebuild
       if (!car) {
-        car = { sig, obj: makeCar(d), target: new THREE.Vector3(), heading: 0 };
+        car = { sig, obj: makeCar(d), heading: 0 };
         car.obj.userData.driver = l.driver_number;
         cars.set(l.driver_number, car);
         scene.add(car.obj);
-        car.obj.position.copy(onGround(g, l.x, l.y, CAR_LIFT));
       }
-      if (car.last !== l) {
-        // new sample: update target and heading
-        const t = onGround(g, l.x, l.y, CAR_LIFT);
-        const d = t.clone().sub(car.target);
-        if (d.lengthSq() > 1) car.heading = Math.atan2(d.x, d.z);
-        car.target.copy(t);
-        car.last = l;
-      }
-      const a = 1 - Math.exp(-dt * 6);
-      car.obj.position.lerp(car.target, a);
-      // the lerp between samples can dip under a rising road
-      car.obj.position.y = Math.max(car.obj.position.y, g.height(car.obj.position.x / g.S, -car.obj.position.z / g.S) + CAR_LIFT);
+      // where the car is at the drawing time: interpolated between recorded positions (lib/motion), so it glides instead of jumping
+      const pose = motion.at(l.driver_number);
+      const t = onGround(g, pose?.x ?? l.x, pose?.y ?? l.y, CAR_LIFT);
+      if (pose?.heading != null) car.heading = pose.heading;
+      const a = 1 - Math.exp(-dt * 12);
+      if (car.obj.position.lengthSq() === 0) car.obj.rotation.y = car.heading; // just built: no turning from the origin
+      car.obj.position.copy(t);
       car.obj.rotation.y += Math.atan2(Math.sin(car.heading - car.obj.rotation.y), Math.cos(car.heading - car.obj.rotation.y)) * a;
       tilt(car.obj, g, a);
       const tcam = p.follow && onboardShot && l.driver_number === (p.selected ?? leaderNow); // T-cam above the airbox: hide label, no scaling
@@ -117,11 +124,16 @@ export class Fleet {
         this.ghost.userData.driver = p.selected;
         scene.add(this.ghost);
       }
-      const t = onGround(g, p.ghost.x, p.ghost.y, CAR_LIFT);
-      const d = t.clone().sub(this.ghost.position);
-      if (d.lengthSq() > 1) this.ghost.rotation.y = Math.atan2(d.x, d.z);
-      this.ghost.position.lerp(t, 1 - Math.exp(-dt * 6));
-      tilt(this.ghost, g, 1 - Math.exp(-dt * 6));
+      const pose = ghostMotion.at(p.selected);
+      const t = onGround(g, pose?.x ?? p.ghost.x, pose?.y ?? p.ghost.y, CAR_LIFT);
+      const a = 1 - Math.exp(-dt * 12);
+      if (this.ghost.position.lengthSq() === 0) this.ghost.rotation.y = pose?.heading ?? 0; // just built: no turning from the origin
+      this.ghost.position.copy(t);
+      if (pose?.heading != null) {
+        const h = pose.heading;
+        this.ghost.rotation.y += Math.atan2(Math.sin(h - this.ghost.rotation.y), Math.cos(h - this.ghost.rotation.y)) * a;
+      }
+      tilt(this.ghost, g, a);
     } else if (this.ghost) {
       scene.remove(this.ghost);
       this.ghost = null;

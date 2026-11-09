@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { loadBuildings } from "../scene/buildings";
 import { ground, onGround } from "../scene/ground";
 import { makeTrees, makeWater } from "../scene/nature";
+import { makePitLane } from "../scene/pitlane";
 import { makeTerrain } from "../scene/terrain";
 import { makeBarriers, makeKerbs, makeLamps, makeTrack } from "../scene/track";
 import { makeBoards, makeGantry, makeStands } from "../scene/trackside";
@@ -26,7 +27,14 @@ export function rebuildEnvironment(w: World, props: Props) {
         makeWater(sc, g),
       );
     }
-    env.add(makeTrack(outline, g, props.quality === "high"), makeKerbs(sc, g), makeGantry(sc, g), makeStands(sc, g), makeBoards(sc, g));
+    env.add(
+      makeTrack(outline, g, props.quality === "high"),
+      makeKerbs(sc, g),
+      makeGantry(sc, g),
+      makeStands(sc, g),
+      makePitLane(sc, g),
+      makeBoards(sc, g),
+    );
     w.lamp = undefined;
     if (props.quality === "high") {
       // detail that only pays off with a real GPU: guard rails and night-glowing light poles

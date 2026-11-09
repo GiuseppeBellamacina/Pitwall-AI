@@ -5,11 +5,21 @@ import time
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
+import numpy as np
+
+from geo.clearing import clear_buildings
 from geo.config import DATA, RACES, RETRY
+from geo.pitlane import pit_lane
 from geo.scene import build, client_payload
 from geo.sources.cache import write_atomic
 
 state = {"scenes": {}, "errors": {}}  # per session: client payload bytes / error message
+
+
+def wait_for(cache, *names):
+    """The replayer downloads a race file by file: wait until the ones we need are complete (they appear by atomic rename)."""
+    while not all((cache / n).exists() for n in names):
+        time.sleep(5)
 
 
 def worker():
@@ -20,12 +30,25 @@ def worker():
             cache = DATA / session
             f = cache / "scene.json"
             try:
-                while not (cache / "session.json").exists():  # written by the replayer
-                    time.sleep(5)
+                wait_for(cache, "session.json")  # written by the replayer
                 if not f.exists():
                     print(f"[{session}] building the scene…", flush=True)
                     write_atomic(f, json.dumps(build(cache)))
-                state["scenes"][session] = client_payload(json.loads(f.read_text()), cache)
+                scene = json.loads(f.read_text())
+                if "pitLane" not in scene["circuit"]:  # also for scenes cached before the pit lane was learned
+                    wait_for(cache, "pit.jsonl.gz", "laps.jsonl.gz", "location.jsonl.gz")
+                    scene["circuit"]["pitLane"] = pit_lane(cache, np.array(scene["circuit"]["outline"], float))
+                    write_atomic(f, json.dumps(scene))
+                if scene.get("geo") and not scene["geo"].get("cleared"):  # buildings on the asphalt or in the pit lane are dropped, once
+                    before = len(scene["geo"]["buildings"])
+                    scene["geo"]["buildings"] = clear_buildings(scene)
+                    print(
+                        f"[{session}] {before - len(scene['geo']['buildings'])} of {before} buildings were on the road: removed", flush=True
+                    )
+                    scene["geo"]["cleared"] = True
+                    (cache / "buildings.glb").unlink(missing_ok=True)  # rebuilt from the cleaned list
+                    write_atomic(f, json.dumps(scene))
+                state["scenes"][session] = client_payload(scene, cache)
                 state["errors"].pop(session, None)
                 todo.remove(session)
                 print(f"[{session}] scene ready ({len(state['scenes'][session]) // 1024} KB)", flush=True)

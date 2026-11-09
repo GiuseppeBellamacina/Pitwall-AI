@@ -77,6 +77,23 @@ export function predictedOrder(ins: Ins, raceLaps: number, pitLoss: number): Pre
   }));
 }
 
+/** Drivers whose position never arrived (a leader whose only position row dates from before the race) get one from the gaps:
+ * the free places, handed out by gap to the leader. Everybody else keeps what the server sent. */
+export function fillPositions(ins: Record<number, Insight>): Record<number, Insight> {
+  const all = Object.values(ins);
+  const missing = all.filter((i) => !i.pos);
+  if (!missing.length) return ins;
+  const taken = new Set(all.filter((i) => i.pos).map((i) => i.pos));
+  const free = Array.from({ length: all.length }, (_, k) => k + 1).filter((p) => !taken.has(p));
+  const out = { ...ins };
+  missing
+    .sort((a, b) => (a.gap ?? Number.POSITIVE_INFINITY) - (b.gap ?? Number.POSITIVE_INFINITY))
+    .forEach((i, k) => {
+      if (free[k] != null) out[i.driver_number] = { ...i, pos: free[k] };
+    });
+  return out;
+}
+
 /** true between a red flag and the restart (the race is suspended, cars in the pit lane). */
 export function redFlag(rc: { message: string }[]) {
   for (const { message: m } of [...rc].reverse()) {

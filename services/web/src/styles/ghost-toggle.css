@@ -1,0 +1,24 @@
+/* the ghost switch sits in the toolbar next to the camera buttons: the car icon (the .cam button style does the rest) */
+.ghost-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ghost-hub {
+  fill: #0e1114;
+}
+.ghost-toggle[aria-pressed="true"] .ghost-hub {
+  fill: var(--board);
+}
+.ghost-wheel {
+  stroke: #0e1114;
+  stroke-width: 1.4;
+}
+.ghost-toggle[aria-pressed="true"] .ghost-wheel {
+  stroke: var(--board);
+}
+.sound-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}

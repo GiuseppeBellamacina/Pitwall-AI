@@ -1,0 +1,66 @@
+/* minimap of the 3D view: bottom right corner of the stage (top right is the pit stop simulation) */
+.minimap {
+  position: absolute;
+  bottom: 30px;
+  right: 12px;
+  z-index: 2;
+  width: 230px;
+  height: 175px;
+  padding: 4px;
+  box-sizing: border-box;
+  background: #0b1020a8;
+  border: 1px solid #ffffff22;
+  border-radius: 6px;
+  backdrop-filter: blur(2px);
+}
+.mm-track {
+  fill: none;
+  stroke: #6c7683;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.mm-pit {
+  fill: none;
+  stroke: #2dd4ff;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.mm-finish {
+  stroke: #fff;
+  stroke-dasharray: 3 3;
+  stroke-linecap: butt;
+}
+.mm-label {
+  fill: var(--chalk);
+  font-family: var(--cond);
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: #000b;
+  stroke-width: 0.35em;
+}
+.mm-pit-label {
+  fill: #2dd4ff;
+}
+.mm-move {
+  transition: transform 0.2s linear; /* positions arrive 5 times a second: glide between them */
+}
+.mm-car {
+  stroke: #0008;
+  stroke-width: 6;
+  cursor: pointer;
+}
+.mm-halo {
+  fill: none;
+  stroke: var(--board);
+  stroke-width: 18;
+}
+.mm-dot {
+  stroke: #fff;
+  stroke-width: 14;
+}
+@media (max-width: 520px) {
+  .minimap {
+    width: 150px;
+    height: 115px;
+  }
+}

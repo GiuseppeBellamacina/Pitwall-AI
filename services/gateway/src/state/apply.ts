@@ -1,4 +1,4 @@
-import { locations, telemetry } from "./store";
+import { locations, MAX_SAMPLES, MOVED, suspended, telemetry } from "./store";
 import type { View } from "./types";
 
 const push = (arr: any[], v: any, max: number) => {
@@ -33,9 +33,19 @@ export function apply(topic: string, v: any, view: View, current: boolean) {
     case "f1.location":
       view.ghosts.addLocation(v.driver_number, Date.parse(v.date), v.x, v.y);
       view.locations[v.driver_number] = v;
+      {
+        const ref = view.still[v.driver_number],
+          t = Date.parse(v.date);
+        if (!ref || suspended(view) || Math.hypot(v.x - ref.x, v.y - ref.y) > MOVED) view.still[v.driver_number] = { x: v.x, y: v.y, t };
+      }
       view.trackDriver ??= v.driver_number;
       if (v.driver_number === view.trackDriver && view.track.length < 1500) view.track.push([v.x, v.y, v.z]);
-      if (current) locations.set(v.driver_number, v);
+      if (current) {
+        const batch = locations.get(v.driver_number) ?? [];
+        batch.push(v);
+        if (batch.length > MAX_SAMPLES) batch.shift();
+        locations.set(v.driver_number, batch);
+      }
       return false; // sent in batches by the timer
   }
   return current;

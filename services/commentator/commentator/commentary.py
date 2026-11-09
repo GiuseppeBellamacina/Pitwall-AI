@@ -8,17 +8,21 @@ from commentator import prompts, race_state
 from commentator.config import BATCH, COMMENTARY_LLM, MODEL
 from commentator.kafka_io import send
 from commentator.llm import breaker, clean, llm
+from commentator.session import SESSION
 from commentator.speaker import speaker
 
 recent = deque(maxlen=4)  # last spoken lines: given to the LLM for continuity and used to drop repeats
 
 
-narrated = set()  # (type, driver, date) of events already talked about
+narrated = set()  # (playlist lap, type, driver, date) of events already talked about
 
 
 def narrate(pending):
     """Publish one commentary line for the pending events (template, or LLM with breaker fallback)."""
-    key = lambda e: (e["type"], e.get("driver_number"), e.get("date"))
+    # the race is replayed in a loop and its events keep the same dates: the playlist lap (when the session was announced) is part of the key,
+    # or every event of a second lap would look already narrated and the commentary would stay silent
+    lap = SESSION["started"].get(SESSION["current"])
+    key = lambda e: (lap, e["type"], e.get("driver_number"), e.get("date"))
     fresh = [e for e in pending if key(e) not in narrated]
     if not fresh:
         return

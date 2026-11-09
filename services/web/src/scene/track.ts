@@ -209,3 +209,20 @@ export function makeKerbs(scene: Scene, g: Ground) {
   });
   return mesh;
 }
+
+/** Track frame at outline index i, used to place gantry, stands, pit lane and garages. */
+export function frameAt(o: number[][], i: number, g: Ground) {
+  const n = o.length,
+    a = o[(i - 2 + n) % n],
+    b = o[(i + 2) % n];
+  const p = onGround(g, o[i][0], o[i][1]);
+  const dir = onGround(g, b[0], b[1])
+    .sub(onGround(g, a[0], a[1]))
+    .setY(0)
+    .normalize();
+  const side = dir
+    .clone()
+    .cross(new THREE.Vector3(0, 1, 0))
+    .normalize();
+  return { p, dir, side, yaw: Math.atan2(dir.x, dir.z) };
+}

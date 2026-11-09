@@ -4,28 +4,12 @@ import * as THREE from "three";
 import type { Scene } from "../types/scene";
 import { TRACK_W } from "./constants";
 import { type Ground, onGround } from "./ground";
-import { nearestIndex } from "./track";
+import { finishIndex, pitSide } from "./pitlane";
+import { frameAt, nearestIndex } from "./track";
 
-/** Track frame at outline index i, used to place gantry, stands and pit building. */
-function frameAt(o: number[][], i: number, g: Ground) {
-  const n = o.length,
-    a = o[(i - 2 + n) % n],
-    b = o[(i + 2) % n];
-  const p = onGround(g, o[i][0], o[i][1]);
-  const dir = onGround(g, b[0], b[1])
-    .sub(onGround(g, a[0], a[1]))
-    .setY(0)
-    .normalize();
-  const side = dir
-    .clone()
-    .cross(new THREE.Vector3(0, 1, 0))
-    .normalize();
-  return { p, dir, side, yaw: Math.atan2(dir.x, dir.z) };
-}
-
-/** Start gantry with the five lights and the chequered finish line, at outline point 0. */
+/** Start gantry with the five lights and the chequered finish line, at the finish line the cars cross. */
 export function makeGantry(scene: Scene, g: Ground) {
-  const { p, side, yaw } = frameAt(scene.circuit.outline, 0, g);
+  const { p, side, yaw } = frameAt(scene.circuit.outline, finishIndex(scene), g);
   const grp = new THREE.Group();
   const steel = new THREE.MeshStandardMaterial({ color: "#2a2e33", metalness: 0.6, roughness: 0.4 });
   const span = TRACK_W + 6;
@@ -79,23 +63,21 @@ function clearOfTrack(o: number[][], g: Ground, pts: THREE.Vector3[], margin: nu
   });
 }
 
-/** World-space footprint corners (plus center) of `obj`, spanning x0..x1 on local X and length l on local Z. */
+/** World-space sample points of `obj`'s footprint: x0..x1 on local X and length l on local Z, edges and middle. */
 function footprint(obj: THREE.Object3D, x0: number, x1: number, l: number) {
   obj.updateMatrixWorld();
-  return [
-    [x0, -l / 2],
-    [x1, -l / 2],
-    [x0, l / 2],
-    [x1, l / 2],
-    [(x0 + x1) / 2, 0],
-  ].map(([x, z]) => new THREE.Vector3(x, 0, z).applyMatrix4(obj.matrixWorld));
+  const pts: THREE.Vector3[] = [];
+  for (const x of [x0, (x0 + x1) / 2, x1])
+    for (let k = 0; k <= 8; k++) pts.push(new THREE.Vector3(x, 0, -l / 2 + (l * k) / 8).applyMatrix4(obj.matrixWorld));
+  return pts;
 }
 
-/** Grandstands on the main straight and the pit building opposite; anything overlapping the track is skipped. */
+/** Grandstands on the main straight, on the side opposite to the pit lane; anything overlapping the track is skipped. */
 export function makeStands(scene: Scene, g: Ground) {
   const o = scene.circuit.outline,
     n = o.length;
   const grp = new THREE.Group();
+  const standsSide = -pitSide(scene); // the pit lane is on the other side: cars drive there
   const seat = new THREE.MeshStandardMaterial({ color: "#9aa3ad", roughness: 0.8 });
   const roof = new THREE.MeshStandardMaterial({ color: "#d9dde2", roughness: 0.5 });
   const steps = new THREE.Shape();
@@ -118,9 +100,9 @@ export function makeStands(scene: Scene, g: Ground) {
     if (lastPos && lastPos.distanceTo(f.p) < 60) continue;
     const stand = new THREE.Mesh(standGeo, seat);
     stand.castShadow = stand.receiveShadow = true;
-    // rotated yaw+π: extrusion Z runs along the track, steps rise away from it along local X
-    stand.position.copy(f.p).addScaledVector(f.side, TRACK_W / 2 + 8);
-    stand.rotation.y = f.yaw + Math.PI;
+    // extrusion Z runs along the track; the rotation makes local X point away from the track, so the steps rise away from it
+    stand.position.copy(f.p).addScaledVector(f.side, standsSide * (TRACK_W / 2 + 8));
+    stand.rotation.y = f.yaw + (standsSide === 1 ? Math.PI : 0);
     if (!clearOfTrack(o, g, footprint(stand, 0, 18, 50), TRACK_W / 2 + 3)) continue;
     const top = new THREE.Mesh(new THREE.BoxGeometry(20, 0.5, 50), roof);
     top.position.set(9, 16, 0);
@@ -128,23 +110,6 @@ export function makeStands(scene: Scene, g: Ground) {
     grp.add(stand);
     lastPos = f.p;
   }
-  // pit building: long block on the opposite side, around the finish line
-  const f0 = frameAt(o, 0, g);
-  const pits = new THREE.Mesh(new THREE.BoxGeometry(14, 9, 320), new THREE.MeshStandardMaterial({ color: "#e8e8e4", roughness: 0.6 }));
-  pits.position
-    .copy(f0.p)
-    .addScaledVector(f0.side, -(TRACK_W / 2 + 26))
-    .setY(f0.p.y + 4.5);
-  pits.rotation.y = f0.yaw;
-  pits.castShadow = pits.receiveShadow = true;
-  if (!clearOfTrack(o, g, footprint(pits, -7, 7, 320), TRACK_W / 2 + 3)) return grp;
-  const glass = new THREE.Mesh(
-    new THREE.BoxGeometry(14.2, 2.2, 318),
-    new THREE.MeshStandardMaterial({ color: "#1d2a35", metalness: 0.8, roughness: 0.15 }),
-  );
-  glass.position.y = 2.5;
-  pits.add(glass);
-  grp.add(pits);
   return grp;
 }
 

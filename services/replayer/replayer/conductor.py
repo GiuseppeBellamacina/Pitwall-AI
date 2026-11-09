@@ -77,7 +77,7 @@ class Conductor:
         self.p.flush()
 
         start = race.lights_out + timedelta(minutes=START_AT_MIN)
-        positions, best, grid = {}, {}, {}
+        positions, best, grid, pre_positions = {}, {}, {}, {}
         t0 = d0 = None
         started = False
         sent = 0
@@ -98,6 +98,10 @@ class Conductor:
                     self.wait_ready(s)
                     for g in grid.values():
                         self.send("f1.location", g)
+                    for p in (
+                        pre_positions.values()
+                    ):  # the grid order, known long before lights out: sent again now that Spark is surely reading
+                        self.send("f1.timing", p)
                     self.p.flush()
                     self.phase({"type": "countdown", "session_key": s, "start_in": PRE_START})
                     nap(PRE_START)  # countdown and start lights
@@ -109,6 +113,8 @@ class Conductor:
                     nap(wait)
             if topic == "f1.timing" and e.get("type") == "position":
                 positions[e["driver_number"]] = e["position"]
+                if d < start:
+                    pre_positions[e["driver_number"]] = e
             if topic == "f1.timing" and e.get("type") == "lap" and e.get("lap_duration"):
                 n = e["driver_number"]
                 best[n] = min(best.get(n, 1e9), e["lap_duration"])

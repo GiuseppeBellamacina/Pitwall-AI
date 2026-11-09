@@ -73,6 +73,18 @@
   border-color: var(--board);
   box-shadow: inset 4px 0 0 var(--board);
 }
+.row.out {
+  background: #ff4d3d14;
+  box-shadow: inset 4px 0 0 var(--red);
+}
+.row.out .pos,
+.row.out .who b,
+.row.out .gap {
+  color: var(--red);
+}
+.row.out .gap {
+  font-weight: 700;
+}
 .row.fight .gap {
   color: var(--board);
 }

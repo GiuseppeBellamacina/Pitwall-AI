@@ -1,4 +1,6 @@
 import type { CamMode, Quality } from "../track3d/types";
+import GhostToggle from "./GhostToggle";
+import SoundToggle from "./SoundToggle";
 
 const CAMS: [CamMode, string][] = [
   ["auto", "Regia"],
@@ -18,10 +20,29 @@ type Props = {
   followName: string; // acronym of the driver the camera follows
   cam: CamMode;
   onCam: (c: CamMode) => void;
+  ghost: boolean;
+  onGhost: (on: boolean) => void;
+  sound: boolean;
+  onSound: () => void;
 };
 
 /** Map controls: 2D/3D, graphics preset, free/follow camera and the shot choice. */
-export default function Toolbar({ view, onView, webgl, quality, onQuality, follow, onFollow, followName, cam, onCam }: Props) {
+export default function Toolbar({
+  view,
+  onView,
+  webgl,
+  quality,
+  onQuality,
+  follow,
+  onFollow,
+  followName,
+  cam,
+  onCam,
+  ghost,
+  onGhost,
+  sound,
+  onSound,
+}: Props) {
   return (
     <div className="toolbar">
       <div className="seg" role="group" aria-label="Vista mappa">
@@ -63,6 +84,8 @@ export default function Toolbar({ view, onView, webgl, quality, onQuality, follo
           {follow ? `Segui ${followName}` : "Camera libera"}
         </button>
       )}
+      {view === "3d" && <GhostToggle on={ghost} onToggle={() => onGhost(!ghost)} />}
+      {view === "3d" && <SoundToggle on={sound} onToggle={onSound} />}
       {view === "3d" && follow && (
         <div className="seg" role="group" aria-label="Inquadratura">
           {CAMS.map(([k, label]) => (

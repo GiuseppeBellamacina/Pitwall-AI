@@ -32,8 +32,8 @@ export type Props = {
   session: number | null; // a new race: cars of the previous one must go
 };
 
-/** One car on the track: its mesh, where it is heading, and what it was last built from. */
-export type Car = { sig: string; obj: THREE.Group; target: THREE.Vector3; heading: number; last?: Loc; compound?: string };
+/** One car on the track: its mesh, which way it is heading, and what it was built from. */
+export type Car = { sig: string; obj: THREE.Group; heading: number; compound?: string };
 
 /** What the effects share: the three.js scene, the camera, the environment that was built and its ground. */
 export type World = {

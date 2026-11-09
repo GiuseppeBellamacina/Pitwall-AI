@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="it">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Laboratorio motore</title>
+    <style>
+      body { font: 16px system-ui, sans-serif; background: #1a1e23; color: #ecebe4; max-width: 520px; margin: 32px auto; padding: 0 16px; }
+      label { display: block; margin: 18px 0 4px; }
+      input[type="range"] { width: 100%; }
+      button { font: inherit; padding: 8px 16px; margin: 4px 8px 4px 0; border: 0; border-radius: 4px; background: #ffd400; color: #1a1500; cursor: pointer; }
+      button.off { background: #353c45; color: #ecebe4; }
+      output { float: right; color: #9aa1aa; }
+      p { color: #9aa1aa; }
+    </style>
+  </head>
+  <body>
+    <h1>Laboratorio motore</h1>
+    <p>Prova la voce del motore usata nei suoni della gara, senza avviare il replay. Il motore è un modello fisico (impulsi di scoppio, tubi di scarico).</p>
+    <button id="power">Avvia</button>
+    <button id="sweep" class="off">Accelerata 4000 → 12000 giri</button>
+    <label>Giri/min <output id="rpmOut"></output><input id="rpm" type="range" min="3000" max="13000" step="50" value="8000" /></label>
+    <label>Acceleratore <output id="loadOut"></output><input id="load" type="range" min="0" max="100" value="80" /></label>
+    <label>Altezza della nota (0,7 = valore del gioco) <output id="pitchOut"></output><input id="pitch" type="range" min="30" max="120" value="70" /></label>
+    <label>Tono: scuro e lontano &rarr; chiaro e vicino (50 = valore del gioco) <output id="toneOut"></output><input id="tone" type="range" min="0" max="100" value="50" /></label>
+    <label>Volume <output id="volOut"></output><input id="vol" type="range" min="0" max="100" value="50" /></label>
+    <script type="module">
+      const $ = (id) => document.getElementById(id);
+      let ctx, node, gain, rpm, load, tone, pitch, sweepTimer;
+      const show = () => {
+        $("rpmOut").textContent = $("rpm").value;
+        $("loadOut").textContent = `${$("load").value}%`;
+        $("volOut").textContent = `${$("vol").value}%`;
+        $("pitchOut").textContent = ($("pitch").value / 100).toFixed(2);
+        $("toneOut").textContent = `${$("tone").value}%`;
+        if (!ctx) return;
+        const t = ctx.currentTime;
+        rpm.setTargetAtTime(Number($("rpm").value), t, 0.05);
+        load.setTargetAtTime(Number($("load").value) / 100, t, 0.05);
+        tone.setTargetAtTime(Number($("tone").value) / 100, t, 0.05);
+        pitch.setTargetAtTime(Number($("pitch").value) / 100, t, 0.05);
+        gain.gain.setTargetAtTime(Number($("vol").value) / 100, t, 0.05);
+      };
+      $("power").onclick = async () => {
+        if (ctx) {
+          clearInterval(sweepTimer);
+          await ctx.close();
+          ctx = undefined;
+          $("power").textContent = "Avvia";
+          return;
+        }
+        ctx = new AudioContext();
+        await ctx.audioWorklet.addModule("/engine-worklet.js");
+        node = new AudioWorkletNode(ctx, "engine", { numberOfInputs: 0, outputChannelCount: [1], processorOptions: { seed: 7 } });
+        rpm = node.parameters.get("rpm");
+        load = node.parameters.get("load");
+        tone = node.parameters.get("tone");
+        pitch = node.parameters.get("pitch");
+        gain = ctx.createGain();
+        node.connect(gain).connect(ctx.destination);
+        $("power").textContent = "Ferma";
+        show();
+      };
+      $("sweep").onclick = () => {
+        clearInterval(sweepTimer);
+        let t = 0;
+        $("load").value = 100;
+        sweepTimer = setInterval(() => {
+          t += 0.1;
+          $("rpm").value = 4000 + Math.min(t / 6, 1) * 8000;
+          show();
+          if (t > 8) {
+            clearInterval(sweepTimer);
+            $("load").value = 5; // then off the throttle: the engine burbles
+            show();
+          }
+        }, 100);
+      };
+      for (const id of ["rpm", "load", "vol", "tone", "pitch"]) $(id).oninput = show;
+      show();
+    </script>
+  </body>
+</html>

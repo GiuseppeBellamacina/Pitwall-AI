@@ -1,15 +1,27 @@
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { audioScene } from "../audio/scene";
+import { ghostMotion, motion } from "../lib/motion";
 import { ground } from "../scene/ground";
 import { CameraDirector } from "./director";
 import { rebuildEnvironment } from "./environment";
-import { Fleet } from "./fleet";
+import { Fleet, leaderOf } from "./fleet";
 import { enablePicking } from "./picking";
 import { Sky } from "./sky";
 import type { Props, World } from "./types";
 
 export type { CamMode, Quality } from "./types";
+
+/** Tells the sound engine where the camera and the cars are, and which car is followed. */
+function publishToAudio(p: Props, fleet: Fleet, camera: THREE.PerspectiveCamera, now: number) {
+  const fwd = camera.getWorldDirection(new THREE.Vector3());
+  const len = Math.hypot(fwd.x, fwd.z) || 1;
+  audioScene.at = now;
+  audioScene.listener = { x: camera.position.x, z: camera.position.z, rx: -fwd.z / len, rz: fwd.x / len };
+  audioScene.cars = fleet.positions();
+  audioScene.focus = p.follow ? (p.selected ?? leaderOf(p.insights) ?? null) : null;
+}
 
 // The renderer is created once and reads props through a ref each frame; the environment is rebuilt only when `key` changes.
 export default function Track3D(props: Props) {
@@ -52,9 +64,12 @@ export default function Track3D(props: Props) {
       prev = now;
       const p = data.current,
         w = world.current!;
+      motion.advance(now);
+      ghostMotion.advance(now);
       fleet.update(p, w.g, dt, director.shot === "onboard");
       director.update(p, fleet.focus(p), now, dt, camera, controls, w.g);
       sky.update(p, now, dt, controls, w.lamp);
+      publishToAudio(p, fleet, camera, now);
       renderer.render(scene, camera);
     };
     loop();

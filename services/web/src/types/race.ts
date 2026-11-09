@@ -28,7 +28,7 @@ export type Driver = {
 
 export type Commentary = { date: string; text: string; source: "llm" | "template" };
 
-export type Loc = { driver_number: number; x: number; y: number; z?: number };
+export type Loc = { driver_number: number; x: number; y: number; z?: number; date?: string };
 
 export type Telemetry = { driver_number: number; speed: number; rpm: number; n_gear: number; throttle: number; brake: number; drs: number };
 
