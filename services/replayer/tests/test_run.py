@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from replayer import conductor
 from replayer.clock import ts
 from replayer.conductor import Conductor
+from replayer.pace import Pace
 
 LIGHTS_OUT = ts("2024-01-01T13:00:00+00:00")
 
@@ -17,8 +18,11 @@ def test_the_grid_order_is_sent_again_once_the_stream_processor_is_ready(monkeyp
     c.send = lambda topic, e: log.append((topic, e.get("type"), e.get("position")))
     c.phase = lambda e: log.append(("phase", e["type"]))
     c.wait_ui = lambda: None
+    c.pace = Pace(1000, lambda: None)  # fast: the test must not wait for the race clock
+    c.pace.sleep = lambda s: None
     c.wait_ready = lambda s, **k: log.append(("ready",))
     monkeypatch.setattr(conductor, "nap", lambda s: None)
+    monkeypatch.setattr("replayer.pace.nap", lambda s: None)
     early = {"driver_number": 16, "date": "2024-01-01T12:08:08+00:00", "type": "position", "position": 1}
     later = {"driver_number": 55, "date": "2024-01-01T13:00:05+00:00", "type": "position", "position": 4}
     monkeypatch.setattr(conductor, "stream", lambda s, small: iter([("f1.timing", early), ("f1.timing", later)]))

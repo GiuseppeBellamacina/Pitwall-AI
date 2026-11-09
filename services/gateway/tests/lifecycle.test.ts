@@ -69,3 +69,12 @@ test("a car standing still for two minutes of race time is listed as retired in 
   for (const sec of [200, 400, 600]) apply("f1.location", at(sec, 900), view, true);
   expect(snapshot().retired).toEqual([]); // red flag: everybody waits
 });
+
+test("the replay speed follows the replayer: announced at session_start, changed by a speed event", () => {
+  lifecycle({ type: "session_start", session_key: 3, speed: 5 }, 9000);
+  expect(S.life.speed).toBe(5);
+  expect(lifecycle({ type: "speed", session_key: 3, speed: 2 }, 9100)).toBe(true);
+  expect(S.life.speed).toBe(2);
+  lifecycle({ type: "race_start", session_key: 3 }, 9200);
+  expect(S.life.speed).toBe(2); // the phases keep it
+});

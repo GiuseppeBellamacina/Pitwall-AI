@@ -41,9 +41,12 @@
   position: absolute;
   top: 12px;
   left: 12px;
-  z-index: 2;
+  z-index: 4; /* above the HUD and captions: the options panel opens over them */
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 24px);
 }
 .seg {
   display: flex;

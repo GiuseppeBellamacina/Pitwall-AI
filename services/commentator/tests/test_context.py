@@ -32,3 +32,13 @@ def test_offline_answers_name_the_driver_or_list_the_standings():
     insight(16, 1, lap=3, best=82.1, gap=None)
     assert prompts.offline_answer("come va Leclerc?").startswith("LEC P1")
     assert prompts.offline_answer("ciao").startswith("Classifica: P1 LEC")
+
+
+def test_offline_answer_does_not_take_the_italian_word_per_for_perez():
+    driver(16, "LEC", "Charles LECLERC", "Leclerc", "Ferrari")
+    driver(11, "PER", "Sergio PEREZ", "Perez", "Red Bull")
+    insight(16, 1, lap=3, best=82.1, gap=None)
+    insight(11, 19, lap=3, best=84.0, gap=7.3)
+    answer = prompts.offline_answer("per chi corre Leclerc?")
+    assert answer.startswith("LEC P1") and "PER" not in answer
+    assert "PER P19" in prompts.offline_answer("come va PER?") and "PER P19" in prompts.offline_answer("e Perez?")

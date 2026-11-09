@@ -1,7 +1,7 @@
 // Sound of the followed car, from its telemetry: engine (rpm, throttle), gear changes, tyre squeal under braking, wind.
 import type { Telemetry } from "../types/race";
 import { brakeSqueal, rpmFromSpeed, windLevel } from "./model";
-import { EngineVoice, NoiseBed } from "./voices";
+import { type Buses, EngineVoice, NoiseBed } from "./voices";
 
 export class OnboardSound {
   private engine: EngineVoice;
@@ -9,10 +9,10 @@ export class OnboardSound {
   private wind: NoiseBed;
   private gear: number | null = null;
 
-  constructor(ctx: AudioContext, dest: AudioNode, noise: AudioBuffer) {
-    this.engine = new EngineVoice(ctx, dest);
-    this.squeal = new NoiseBed(ctx, dest, noise, "bandpass", 1600, 6);
-    this.wind = new NoiseBed(ctx, dest, noise, "lowpass", 500);
+  constructor(ctx: AudioContext, buses: Buses, noise: AudioBuffer) {
+    this.engine = new EngineVoice(ctx, buses.engines);
+    this.squeal = new NoiseBed(ctx, buses.effects, noise, "bandpass", 1600, 6);
+    this.wind = new NoiseBed(ctx, buses.effects, noise, "lowpass", 500);
   }
 
   /** Called every frame with the latest telemetry of the followed driver (`level` 0..1 fades the whole thing in and out). */

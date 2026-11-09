@@ -40,6 +40,9 @@ export class NoiseBed {
   }
 }
 
+/** The volume groups the user sets: every sound goes to one of them, and they all go to the master. */
+export type Buses = { engines: AudioNode; effects: AudioNode };
+
 export type EngineState = { rpm: number; load: number; level: number; pan?: number; pitch?: number };
 
 /** Loads the engine model into the audio thread (once per AudioContext). The file is served as it is, from `public/`. */

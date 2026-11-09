@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { onVolumes, voiceLevel } from "../audio/settings";
 
 export const VOICE_RATE = 1.15; // commentary playback speed (1 = as synthesized); keep equal to VOICE_RATE in .env
 
@@ -19,6 +20,7 @@ export function useVoice(audio: { url: string; text: string } | null) {
     if (!n) return;
     const a = new Audio(n.url);
     player.current = a;
+    a.volume = voiceLevel();
     a.playbackRate = VOICE_RATE; // the synthesized voice is a bit slow; pitch is preserved by default
     a.onplay = () => setSpoken(n.text);
     a.onended = a.onerror = () => {
@@ -30,6 +32,13 @@ export function useVoice(audio: { url: string; text: string } | null) {
       playNext.current();
     });
   };
+  useEffect(
+    () =>
+      onVolumes(() => {
+        if (player.current) player.current.volume = voiceLevel();
+      }),
+    [],
+  );
   useEffect(() => {
     if (!voice || !audio) return;
     queued.current = { url: audio.url, text: audio.text };

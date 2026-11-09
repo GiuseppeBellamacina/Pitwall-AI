@@ -4,6 +4,7 @@ import { chequered, lightOn, lightsOut } from "./cues";
 import { clamp01 } from "./model";
 import { OnboardSound } from "./onboard";
 import { audioScene } from "./scene";
+import { onVolumes, volumes } from "./settings";
 import { loadEngineModule, noiseBuffer } from "./voices";
 
 const STALE_MS = 1000; // the 3D view stopped updating the scene (2D map, tab hidden): silence
@@ -13,6 +14,8 @@ class Sound {
   private starting = false;
   private ctx?: AudioContext;
   private master?: GainNode;
+  private buses?: { engines: GainNode; effects: GainNode; signals: GainNode };
+  private unlisten?: () => void;
   private noise?: AudioBuffer;
   private onboard?: OnboardSound;
   private ambience?: TrackAmbience;
@@ -35,25 +38,40 @@ class Sound {
     }
     this.ctx = ctx;
     this.master = ctx.createGain();
-    this.master.gain.value = 0.6;
     this.master.connect(ctx.destination);
+    const bus = () => {
+      const g = ctx.createGain();
+      g.connect(this.master!);
+      return g;
+    };
+    this.buses = { engines: bus(), effects: bus(), signals: bus() };
+    this.applyVolumes();
+    this.unlisten = onVolumes(() => this.applyVolumes());
     this.noise = noiseBuffer(ctx);
-    this.onboard = new OnboardSound(ctx, this.master, this.noise);
-    this.ambience = new TrackAmbience(ctx, this.master, this.noise);
+    this.onboard = new OnboardSound(ctx, this.buses, this.noise);
+    this.ambience = new TrackAmbience(ctx, this.buses, this.noise);
     this.enabled = true;
     this.starting = false;
     this.last = performance.now();
     this.raf = requestAnimationFrame(this.tick);
   }
 
+  private applyVolumes() {
+    if (!this.ctx || !this.master || !this.buses) return;
+    const t = this.ctx.currentTime;
+    this.master.gain.setTargetAtTime(volumes.master, t, 0.03);
+    for (const k of ["engines", "effects", "signals"] as const) this.buses[k].gain.setTargetAtTime(volumes[k], t, 0.03);
+  }
+
   disable() {
     if (!this.enabled) return;
+    this.unlisten?.();
     cancelAnimationFrame(this.raf);
     this.onboard?.stop();
     this.ambience?.stop();
     void this.ctx?.close();
     this.enabled = false;
-    this.ctx = this.master = this.noise = this.onboard = this.ambience = undefined;
+    this.ctx = this.master = this.buses = this.noise = this.onboard = this.ambience = undefined;
     this.mix = { follow: 0, free: 0 };
   }
 
@@ -71,15 +89,15 @@ class Sound {
   };
 
   lightOn(n: number) {
-    if (this.ctx && this.master) lightOn(this.ctx, this.master, n);
+    if (this.ctx && this.buses) lightOn(this.ctx, this.buses.signals, n);
   }
 
   lightsOut() {
-    if (this.ctx && this.master && this.noise) lightsOut(this.ctx, this.master, this.noise);
+    if (this.ctx && this.buses && this.noise) lightsOut(this.ctx, this.buses.signals, this.noise);
   }
 
   chequered() {
-    if (this.ctx && this.master && this.noise) chequered(this.ctx, this.master, this.noise);
+    if (this.ctx && this.buses && this.noise) chequered(this.ctx, this.buses.signals, this.noise);
   }
 }
 

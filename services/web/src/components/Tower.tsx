@@ -99,7 +99,7 @@ export default function Tower({ insights, drivers, selected, onSelect, raceLaps,
                     r.pos === 1 ? (
                       "Leader"
                     ) : (
-                      fmtGap(r.gap)
+                      fmtGap(r.gap, r.gap_laps)
                     )
                   ) : (
                     <i className={delta > 0 ? "up" : delta < 0 ? "down" : ""}>{delta > 0 ? `▲${delta}` : delta < 0 ? `▼${-delta}` : "="}</i>
@@ -109,7 +109,12 @@ export default function Tower({ insights, drivers, selected, onSelect, raceLaps,
                   <i style={{ borderColor: TYRE[r.compound] ?? "#666" }}>{r.compound?.[0] ?? "?"}</i>
                   {r.tyre_age}
                 </span>
-                <span className={`last ${r.best != null && r.best === fastest ? "best" : ""}`}>{fmtLap(r.last)}</span>
+                <span
+                  className={`last ${r.best != null && r.best === fastest ? "best" : ""}`}
+                  title={r.best != null && r.best === fastest ? "Giro più veloce della gara" : undefined}
+                >
+                  {fmtLap(r.best != null && r.best === fastest ? r.best : r.last)}
+                </span>
                 <span className="pit" title={`Probabilità di sosta ${Math.round((r.pit_prob ?? 0) * 100)}%`}>
                   <i style={{ width: `${(r.pit_prob ?? 0) * 100}%` }} />
                 </span>

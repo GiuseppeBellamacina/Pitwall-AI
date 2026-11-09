@@ -61,3 +61,10 @@ def test_state_survives_json_round_trip():
     s2, _ = step(json.loads(json.dumps(s)), [lap(8)])
     s3, _ = step(s, [lap(8)])
     assert s2["deg"] == s3["deg"] and s2["pace"] == s3["pace"], (s2, s3)
+
+
+def test_a_lapped_car_reports_its_laps_down_until_a_real_gap_arrives():
+    s, out = step({}, [{"type": "interval", "driver_number": 5, "date": "t1", "interval": None, "gap_to_leader": None, "gap_laps": 1}])
+    assert json.loads(out[-1][2])["gap_laps"] == 1
+    s, out = step(s, [{"type": "interval", "driver_number": 5, "date": "t2", "interval": 2.0, "gap_to_leader": 9.0, "gap_laps": None}])
+    assert json.loads(out[-1][2])["gap_laps"] is None

@@ -167,6 +167,7 @@ export default function App() {
           onGhost={pickGhost}
           sound={soundOn}
           onSound={toggleSound}
+          speed={s.lifecycle.speed}
         />
         {podiumTime ? null : (
           <MapView

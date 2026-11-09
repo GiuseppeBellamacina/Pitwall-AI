@@ -2,7 +2,7 @@
 // quieter with distance, with the Doppler effect as they pass.
 import { distanceGain, doppler, nearest, pan, rpmFromSpeed } from "./model";
 import { audioScene } from "./scene";
-import { EngineVoice, NoiseBed } from "./voices";
+import { type Buses, EngineVoice, NoiseBed } from "./voices";
 
 const VOICES = 4;
 
@@ -12,9 +12,9 @@ export class TrackAmbience {
   private slots: Slot[];
   private wind: NoiseBed;
 
-  constructor(ctx: AudioContext, dest: AudioNode, noise: AudioBuffer) {
-    this.slots = Array.from({ length: VOICES }, () => ({ voice: new EngineVoice(ctx, dest), id: null, last: Number.NaN }));
-    this.wind = new NoiseBed(ctx, dest, noise, "lowpass", 350);
+  constructor(ctx: AudioContext, buses: Buses, noise: AudioBuffer) {
+    this.slots = Array.from({ length: VOICES }, () => ({ voice: new EngineVoice(ctx, buses.engines), id: null, last: Number.NaN }));
+    this.wind = new NoiseBed(ctx, buses.effects, noise, "lowpass", 350);
   }
 
   /** Called every frame; `dt` in seconds, `level` 0..1 fades the free-camera sound in and out. */

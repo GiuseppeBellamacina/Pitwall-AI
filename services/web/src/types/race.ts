@@ -4,6 +4,7 @@ export type Insight = {
   driver_number: number;
   pos: number;
   gap: number | null;
+  gap_laps?: number | null; // laps behind the leader, when the car is lapped (no gap in seconds then)
   interval: number | null;
   lap: number;
   compound: string;
@@ -74,6 +75,7 @@ export type Lifecycle = {
   phase: "idle" | "prestart" | "racing" | "finished";
   card?: RaceCard;
   startAt?: number;
+  speed?: number; // replay speed x1..x5
   nextAt?: number;
   next?: RaceCard;
   seenAt: number;

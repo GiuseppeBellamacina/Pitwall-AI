@@ -52,7 +52,7 @@ def step(s: dict, rows: list[dict]):
                 ev("overtake", from_pos=old, to_pos=r["position"])
             s["pos"] = r["position"]
         elif t == "interval":
-            s["interval"], s["gap"] = r.get("interval"), r.get("gap_to_leader")
+            s["interval"], s["gap"], s["gap_laps"] = r.get("interval"), r.get("gap_to_leader"), r.get("gap_laps")
         elif t == "stint":
             s.update(compound=r["compound"], stint_start=r["lap_start"], age0=r.get("tyre_age_at_start") or 0, stint_laps=[])
             if r.get("stint_number", 1) > 1:
@@ -95,7 +95,21 @@ def step(s: dict, rows: list[dict]):
             "pits": 0,
             **{
                 k: s.get(k)
-                for k in ("pos", "gap", "interval", "lap", "compound", "deg", "pace", "pit_prob", "undercut", "last", "best", "pits")
+                for k in (
+                    "pos",
+                    "gap",
+                    "gap_laps",
+                    "interval",
+                    "lap",
+                    "compound",
+                    "deg",
+                    "pace",
+                    "pit_prob",
+                    "undercut",
+                    "last",
+                    "best",
+                    "pits",
+                )
                 if k in s
             },
         }

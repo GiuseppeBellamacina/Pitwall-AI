@@ -42,6 +42,25 @@ test("the pitch follows the rpm: energy at the firing frequency and its harmonic
   }
 });
 
+test("with bend the note moves: lower at low rpm, higher at high rpm than the fixed ratio, and stays bounded", () => {
+  const run = (rpm: number, bend: number) => {
+    const m = new EngineModel(SR, 1);
+    const out = new Float32Array(SR);
+    for (let i = 0; i < 20; i++) m.render(out.subarray(0, 2400), rpm, 1, 0.6, 0.68, bend); // let the smoothing settle
+    m.render(out, rpm, 1, 0.6, 0.68, bend);
+    return out;
+  };
+  for (const [rpm, factor] of [
+    [4000, 0.886],
+    [12000, 1.375],
+  ]) {
+    const bent = run(rpm, 1);
+    expect(bent.every((v) => Number.isFinite(v) && Math.abs(v) <= 1)).toBe(true);
+    const hz = firingFrequency(rpm, 6, 0.68 * factor); // where the bent note should sit
+    expect(power(bent, hz)).toBeGreaterThan(1.5 * power(run(rpm, 0), hz));
+  }
+});
+
 test("it is louder on the throttle than off it, and never a perfectly regular tone", () => {
   expect(rms(render(9000, 1))).toBeGreaterThan(1.5 * rms(render(9000, 0.1)));
   const a = render(9000, 1, 1, 1),

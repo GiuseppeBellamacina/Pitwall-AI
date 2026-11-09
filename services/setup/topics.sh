@@ -9,6 +9,8 @@ done
 $K --topic f1.drivers --partitions 1 --replication-factor 1 --config cleanup.policy=compact
 # race lifecycle (session_start, processor_ready, race_start, session_end): one partition = total order
 $K --topic f1.session --partitions 1 --replication-factor 1
+# UI requests to the replayer (replay speed): one partition, short retention
+$K --topic f1.control --partitions 1 --replication-factor 1 --config retention.ms=3600000
 
 # Races loop forever: bound the disk. High-frequency topics keep 1 h, the rest 1 day.
 # segment.ms makes Kafka roll segments often enough for retention to actually delete them.

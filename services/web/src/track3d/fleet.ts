@@ -68,8 +68,16 @@ export class Fleet {
         }
         continue;
       }
-      const d = p.drivers[l.driver_number],
-        sig = `${d?.team_colour}|${d?.name_acronym}`;
+      const d = p.drivers[l.driver_number];
+      if (!d) {
+        // no driver data (not announced, or not in the race): nothing to draw yet, never a nameless car left on the road
+        if (car) {
+          scene.remove(car.obj);
+          cars.delete(l.driver_number);
+        }
+        continue;
+      }
+      const sig = `${d.team_colour}|${d.name_acronym}`;
       if (car && car.sig !== sig) {
         scene.remove(car.obj);
         cars.delete(l.driver_number);

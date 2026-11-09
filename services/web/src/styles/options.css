@@ -1,0 +1,164 @@
+/* the options panel: everything that is not a camera control lives behind one toolbar button */
+.options {
+  position: relative;
+}
+.options-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.options-speed {
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--asphalt-3);
+  color: var(--chalk);
+  font-size: 13px;
+}
+.options-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 20;
+  width: 300px;
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+  padding: 6px 16px 14px;
+  background: var(--asphalt-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px #000a;
+}
+.opt-section + .opt-section {
+  border-top: 1px solid var(--line);
+}
+.opt-section h3 {
+  margin: 12px 0 8px;
+  font: 600 12px var(--cond);
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: var(--chalk-dim);
+}
+.opt-seg {
+  display: flex;
+  background: var(--asphalt);
+  border-radius: 6px;
+  padding: 3px;
+  gap: 2px;
+}
+.opt-seg button {
+  flex: 1;
+  border: 0;
+  padding: 6px 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--chalk-dim);
+  font: 700 15px var(--cond);
+}
+.opt-seg button[aria-pressed="true"] {
+  background: var(--board);
+  color: var(--board-ink);
+}
+.opt-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 4px 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--chalk);
+  font: 500 14px var(--text);
+}
+.opt-switch i {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  border-radius: 10px;
+  background: var(--asphalt-3);
+  transition: background 0.15s;
+}
+.opt-switch i::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--chalk-dim);
+  transition:
+    transform 0.15s,
+    background 0.15s;
+}
+.opt-switch[aria-checked="true"] i {
+  background: var(--board);
+}
+.opt-switch[aria-checked="true"] i::after {
+  transform: translateX(16px);
+  background: var(--board-ink);
+}
+.opt-slider {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  row-gap: 4px;
+  padding: 6px 0;
+  font-size: 13px;
+  color: var(--chalk);
+}
+.opt-slider output {
+  color: var(--chalk-dim);
+  font-variant-numeric: tabular-nums;
+}
+.opt-slider input {
+  grid-column: 1 / -1;
+  appearance: none;
+  width: 100%;
+  height: 16px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.opt-slider input::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--board) var(--fill), var(--asphalt-3) var(--fill));
+}
+.opt-slider input::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--asphalt-3);
+}
+.opt-slider input::-moz-range-progress {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--board);
+}
+.opt-slider input::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--chalk);
+  box-shadow: 0 0 0 3px #0008;
+}
+.opt-slider input::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--chalk);
+}
+.opt-slider input:focus-visible {
+  outline: 2px solid var(--board);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.opt-slider[aria-disabled="true"] {
+  opacity: 0.4;
+}
+.opt-slider input:disabled {
+  cursor: default;
+}

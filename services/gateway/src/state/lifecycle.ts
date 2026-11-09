@@ -12,13 +12,17 @@ export function lifecycle(e: any, ts: number) {
         session: e.session_key,
         phase: "prestart",
         card: e.card,
+        speed: e.speed,
         startAt: e.start_in != null ? ts + e.start_in * 1000 : undefined,
       };
       S.sentTrack = 0;
       return true;
     }
+    case "speed":
+      S.life = { ...S.life, speed: e.speed };
+      return true;
     case "countdown":
-      S.life = { ...S.life, startAt: ts + e.start_in * 1000 };
+      S.life = { ...S.life, startAt: ts + e.start_in * 1000, speed: e.speed ?? S.life.speed };
       return true; // sent once the processor is ready
     case "race_start":
       S.life = { ...S.life, phase: "racing" };

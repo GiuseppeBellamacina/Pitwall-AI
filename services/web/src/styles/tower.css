@@ -85,10 +85,10 @@
 .row.out .gap {
   font-weight: 700;
 }
-.row.fight .gap {
+.row.fight:not(.out) .gap {
   color: var(--board);
 }
-.row.fight .pos {
+.row.fight:not(.out) .pos {
   box-shadow: inset -3px 0 0 var(--board);
 }
 .pos {

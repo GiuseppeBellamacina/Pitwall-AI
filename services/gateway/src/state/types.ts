@@ -20,6 +20,7 @@ export type Lifecycle = {
   phase: "idle" | "prestart" | "racing" | "finished";
   card?: any;
   startAt?: number;
+  speed?: number; // replay speed set by the replayer (x1..x5)
   results?: any;
   next?: any;
   nextAt?: number;

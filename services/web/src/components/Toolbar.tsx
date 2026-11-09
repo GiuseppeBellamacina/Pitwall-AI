@@ -1,6 +1,6 @@
 import type { CamMode, Quality } from "../track3d/types";
 import GhostToggle from "./GhostToggle";
-import SoundToggle from "./SoundToggle";
+import Options from "./Options";
 
 const CAMS: [CamMode, string][] = [
   ["auto", "Regia"],
@@ -24,6 +24,7 @@ type Props = {
   onGhost: (on: boolean) => void;
   sound: boolean;
   onSound: () => void;
+  speed?: number;
 };
 
 /** Map controls: 2D/3D, graphics preset, free/follow camera and the shot choice. */
@@ -42,9 +43,11 @@ export default function Toolbar({
   onGhost,
   sound,
   onSound,
+  speed,
 }: Props) {
   return (
     <div className="toolbar">
+      <Options view={view} quality={quality} onQuality={onQuality} sound={sound} onSound={onSound} speed={speed} />
       <div className="seg" role="group" aria-label="Vista mappa">
         <button
           type="button"
@@ -60,32 +63,11 @@ export default function Toolbar({
         </button>
       </div>
       {view === "3d" && (
-        <div className="seg" role="group" aria-label="Qualità grafica">
-          <button
-            type="button"
-            aria-pressed={quality === "high"}
-            onClick={() => onQuality("high")}
-            title="Ombre, satellite in alta risoluzione"
-          >
-            Alta
-          </button>
-          <button
-            type="button"
-            aria-pressed={quality === "low"}
-            onClick={() => onQuality("low")}
-            title="Per PC poco potenti: niente ombre, meno alberi"
-          >
-            Leggera
-          </button>
-        </div>
-      )}
-      {view === "3d" && (
         <button type="button" className="cam" aria-pressed={follow} onClick={() => onFollow(!follow)}>
           {follow ? `Segui ${followName}` : "Camera libera"}
         </button>
       )}
       {view === "3d" && <GhostToggle on={ghost} onToggle={() => onGhost(!ghost)} />}
-      {view === "3d" && <SoundToggle on={sound} onToggle={onSound} />}
       {view === "3d" && follow && (
         <div className="seg" role="group" aria-label="Inquadratura">
           {CAMS.map(([k, label]) => (

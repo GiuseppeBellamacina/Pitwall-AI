@@ -1,11 +1,18 @@
 """Adapter / anti-corruption layer: OpenF1 rows -> the events published to Kafka, merged in time order."""
 
 import heapq
+import re
 from datetime import timedelta
 
 from replayer.clock import ts
 from replayer.config import BIG
 from replayer.openf1 import read
+
+
+def laps_down(v):
+    """Laps behind the leader from OpenF1's "+1 LAP" / "+2 LAPS" (a lapped car has no gap in seconds), else None."""
+    m = re.fullmatch(r"\+(\d+) LAPS?", v.strip().upper()) if isinstance(v, str) else None
+    return int(m.group(1)) if m else None
 
 
 def num(v):
@@ -31,7 +38,12 @@ def timing_events(laps, stints, pits, intervals, positions):
         if d:
             out.append(clean(s, type="stint", date=d))
     out += [clean(p, type="pit") for p in pits]
-    out += [clean(i, type="interval", interval=num(i["interval"]), gap_to_leader=num(i["gap_to_leader"])) for i in intervals]
+    out += [
+        clean(
+            i, type="interval", interval=num(i["interval"]), gap_to_leader=num(i["gap_to_leader"]), gap_laps=laps_down(i["gap_to_leader"])
+        )
+        for i in intervals
+    ]
     out += [clean(p, type="position") for p in positions]
     return sorted(out, key=lambda e: e["date"])
 

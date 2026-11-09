@@ -25,8 +25,9 @@ function mulberry32(seed) {
 
 const CYLINDER_GAIN = [1, 0.62, 0.92, 0.7, 1.05, 0.55]; // no two cylinders are alike: the unevenness is the growl under the note
 const PIPE_ROUND_TRIP_M = [1.1, 1.45, 1.9]; // exhaust lengths (there and back), metres: resonances low in the spectrum
-export const DEFAULT_PITCH = 0.7; // the note is tuned down from the firing frequency: at the real pitch the model whines like a vacuum cleaner
-export const DEFAULT_TONE = 0.5; // 0 dull and distant .. 1 bright and close
+export const DEFAULT_PITCH = 0.68; // the note is tuned down from the firing frequency: at the real pitch the model whines like a vacuum cleaner
+export const DEFAULT_TONE = 0.6; // 0 dull and distant .. 1 bright and close
+export const DEFAULT_BEND = 0.6; // how much the note follows rpm and throttle: 0 fixed ratio .. 1 wide swing
 
 /** Firings per second of the model: three per turn for a V6, tuned by PITCH. */
 export const firingFrequency = (rpm, cylinders = 6, pitch = DEFAULT_PITCH) => ((clamp(rpm, 1500, 16000) / 60) * cylinders * pitch) / 2;
@@ -41,6 +42,7 @@ export class EngineModel {
     this.phase = 0; // 0..1 between two firings
     this.cylinder = 0;
     this.jitter = 1;
+    this.bendNow = 1;
     this.pulse = 0; // the decaying pulse of the last firing
     this.burst = 0; // the burst of noise of the last firing
     this.body = 0; // low-pass state: the car body and the distance eat the highs
@@ -66,9 +68,13 @@ export class EngineModel {
   }
 
   /** Fills `out` with the next samples at `rpm` and `load` (throttle, 0..1); `pitch` tunes the note, `tone` the brightness. */
-  render(out, rpm, load, tone = DEFAULT_TONE, pitch = DEFAULT_PITCH) {
+  render(out, rpm, load, tone = DEFAULT_TONE, pitch = DEFAULT_PITCH, bend = 0) {
     const r = clamp(rpm, 1500, 16000);
-    const fire = firingFrequency(r, this.cylinders, pitch);
+    // dynamic pitch: the note is lower at low rpm and off the throttle, higher at high rpm and on it (1 at mid rpm, 80% throttle)
+    const rpmN = clamp((r - 3000) / 9000, 0, 1);
+    const target = 1 + clamp(bend, 0, 1) * ((0.75 + 0.5 * rpmN) * (0.9 + 0.2 * clamp(load, 0, 1)) - 1.0);
+    this.bendNow += 0.15 * (target - this.bendNow); // smoothed per block: no zipper noise
+    const fire = firingFrequency(r, this.cylinders, pitch * this.bendNow);
     const step = fire / this.sr;
     const pulseDecay = Math.exp(-1 / (this.sr * (0.3 / fire))); // the pulse is as wide as a fraction of the firing period
     const burstDecay = Math.exp(-1 / (this.sr * 0.0025));
@@ -112,6 +118,7 @@ class EngineProcessor extends Base {
       { name: "load", defaultValue: 0.3, minValue: 0, maxValue: 1, automationRate: "k-rate" },
       { name: "tone", defaultValue: DEFAULT_TONE, minValue: 0, maxValue: 1, automationRate: "k-rate" },
       { name: "pitch", defaultValue: DEFAULT_PITCH, minValue: 0.3, maxValue: 1.2, automationRate: "k-rate" },
+      { name: "bend", defaultValue: DEFAULT_BEND, minValue: 0, maxValue: 1, automationRate: "k-rate" },
     ];
   }
 
@@ -121,7 +128,7 @@ class EngineProcessor extends Base {
   }
 
   process(_inputs, outputs, parameters) {
-    this.model.render(outputs[0][0], parameters.rpm[0], parameters.load[0], parameters.tone[0], parameters.pitch[0]);
+    this.model.render(outputs[0][0], parameters.rpm[0], parameters.load[0], parameters.tone[0], parameters.pitch[0], parameters.bend[0]);
     return true;
   }
 }

@@ -55,10 +55,11 @@ def engineer_context() -> str:
 def offline_answer(question: str) -> str:
     """Rule-based engineer answer: drivers named in the question, else strategy keywords, else top 10."""
     words = set(re.findall(r"\w+", question.lower()))
+    shouted = set(re.findall(r"\b[A-Z]{3}\b", question))  # an acronym counts only when written as one: "per" is a word, not PER
     found = [
         n
         for n, d in STATE["drivers"].items()
-        if words & {str(n), d["name_acronym"].lower(), d.get("last_name", "").lower(), d.get("first_name", "").lower()}
+        if words & {str(n), d.get("last_name", "").lower(), d.get("first_name", "").lower()} or d["name_acronym"] in shouted
     ]
     line = lambda r: (
         f"{r['driver']} P{r['pos']}, gap {r['gap_to_leader'] if r['gap_to_leader'] is not None else '-'}s, "
