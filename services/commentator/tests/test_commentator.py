@@ -97,3 +97,112 @@ def test_repeats_are_recognized():
 
 def test_clean_strips_markdown():
     assert clean("**Radio:** Leclerc è `in testa`") == "Radio: Leclerc è in testa"
+
+
+def test_warm_up_retries_while_the_model_loads_and_skips_when_there_is_no_llm(monkeypatch):
+    import main
+
+    monkeypatch.setattr(main.time, "sleep", lambda s: None)
+
+    class Client:
+        def __init__(self, *errors):
+            self.errors, self.calls = list(errors), 0
+
+        def chat(self, **kw):
+            self.calls += 1
+            if self.errors:
+                raise self.errors.pop(0)
+
+    loading = Client(TimeoutError(), TimeoutError())
+    assert main.warm_up(loading) is True and loading.calls == 3  # two timeouts while loading, then ready
+    absent = Client(ConnectionError())
+    assert main.warm_up(absent) is False and absent.calls == 1  # no ollama container: no waiting
+
+
+def test_engineer_has_the_race_context():
+    tools.reset()
+    tools.apply(
+        "f1.drivers",
+        {"driver_number": 44, "name_acronym": "HAM", "full_name": "Lewis HAMILTON", "last_name": "Hamilton", "team_name": "Mercedes"},
+    )
+    tools.apply(
+        "f1.drivers",
+        {"driver_number": 1, "name_acronym": "VER", "full_name": "Max VERSTAPPEN", "last_name": "Verstappen", "team_name": "Red Bull"},
+    )
+    tools.apply("f1.insights", {"driver_number": 44, "pos": 2, "lap": 12, "date": "a", "pit_prob": 0.7, "compound": "HARD", "tyre_age": 11})
+    tools.apply("f1.insights", {"driver_number": 1, "pos": 1, "lap": 12, "date": "b", "pit_prob": 0.1})
+    tools.track_phase(
+        {"type": "session_start", "session_key": 1, "card": {"circuit": "Monza", "meeting_name": "Italian GP", "laps": 53}}, 1
+    )
+    tools.apply("f1.weather", {"air_temperature": 24, "rainfall": 0})
+    tools.apply("f1.events", {"type": "pit", "driver_number": 44, "lap": 12, "lane_duration": 22.1, "date": "c"})
+    assert tools.get_driver("hamilton")["team"] == "Mercedes"  # "di che squadra è Hamilton?"
+    assert tools.strategy_alerts()["next_to_pit"][0]["driver"] == "HAM"  # "chi farà il prossimo pit stop?"
+    info = tools.get_race_info()
+    assert (
+        info["circuit"] == "Monza" and info["current_lap"] == 12 and info["total_laps"] == 53 and info["weather"]["air_temperature"] == 24
+    )
+    assert tools.get_recent_events()["events"][-1] == {"type": "pit", "driver": "HAM", "lap": 12, "lane_duration": 22.1}
+    tools.track_phase(
+        {"type": "session_end", "session_key": 1, "classification": [{"position": 1, "last_name": "Verstappen", "team": "Red Bull"}]}, 1
+    )
+    done = tools.get_race_info()  # "chi ha vinto?"
+    assert done["phase"] == "finished" and done["winner"] == "Verstappen"
+    tools.reset()
+    assert tools.get_race_info()["circuit"] is None  # a new race starts clean
+
+
+def test_engineer_context_answers_the_questions_that_had_no_data():
+    tools.reset()
+    tools.apply(
+        "f1.drivers",
+        {"driver_number": 44, "name_acronym": "HAM", "full_name": "Lewis HAMILTON", "last_name": "Hamilton", "team_name": "Mercedes"},
+    )
+    tools.apply(
+        "f1.insights",
+        {"driver_number": 44, "pos": 1, "lap": 12, "date": "a", "pit_prob": 0.7, "compound": "HARD", "tyre_age": 11, "gap": None},
+    )
+    tools.track_phase(
+        {"type": "session_start", "session_key": 1, "card": {"circuit": "Monza", "meeting_name": "Italian GP", "laps": 53}}, 1
+    )
+    tools.apply("f1.events", {"type": "pit", "driver_number": 44, "lap": 12, "date": "c"})
+    ctx = prompts.engineer_context()
+    assert "Monza" in ctx and "giro 12/53" in ctx  # "dove siamo?"
+    assert "P1 Hamilton (Mercedes, #44)" in ctx and "HARD 11 giri" in ctx and "prob. pit 70%" in ctx  # team, tyres, next pit
+    assert "giro 12: Hamilton ai box al giro 12" in ctx  # recent events
+    tools.track_phase(
+        {"type": "session_end", "session_key": 1, "classification": [{"position": 1, "last_name": "Hamilton", "team": "Mercedes"}]}, 1
+    )
+    assert "Vincitore: Hamilton" in prompts.engineer_context()  # "chi ha vinto?"
+    tools.reset()
+
+
+def test_recap_fills_quiet_stretches_with_true_facts():
+    tools.reset()
+    assert prompts.recap_event() is None  # no data yet: stay quiet
+    tools.apply(
+        "f1.drivers",
+        {"driver_number": 1, "name_acronym": "VER", "full_name": "Max VERSTAPPEN", "last_name": "Verstappen", "team_name": "Red Bull"},
+    )
+    tools.apply(
+        "f1.drivers",
+        {"driver_number": 4, "name_acronym": "NOR", "full_name": "Lando NORRIS", "last_name": "Norris", "team_name": "McLaren"},
+    )
+    tools.apply("f1.insights", {"driver_number": 1, "pos": 1, "lap": 5, "date": "a", "gap": None, "compound": "HARD", "tyre_age": 9})
+    tools.apply(
+        "f1.insights",
+        {"driver_number": 4, "pos": 2, "lap": 5, "date": "b", "gap": 3.2, "interval": 3.2, "compound": "MEDIUM", "tyre_age": 4},
+    )
+    told = {prompts.recap_event()["text"] for _ in range(3)}
+    assert told == {"Verstappen comanda con 3.2s su Norris", "Norris è a 3.2s da Verstappen", "Verstappen ha gomme HARD con 9 giri"}
+    assert prompts.describe(prompts.recap_event()).startswith(("Verstappen", "Norris"))
+    tools.reset()
+
+
+def test_pit_context_lists_the_next_to_pit_first():
+    tools.reset()
+    for n, acr, p in [(1, "VER", 0.0), (18, "STR", 0.8)]:
+        tools.apply("f1.drivers", {"driver_number": n, "name_acronym": acr, "full_name": acr, "last_name": acr.title(), "team_name": "T"})
+        tools.apply("f1.insights", {"driver_number": n, "pos": n, "lap": 5, "date": "a", "pit_prob": p})
+    assert "PROSSIMI AL PIT (probabilità più alta): Str 80%, Ver 0%" in prompts.engineer_context()
+    tools.reset()

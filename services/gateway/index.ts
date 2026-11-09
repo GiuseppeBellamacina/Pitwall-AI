@@ -1,7 +1,7 @@
 // Gateway / BFF: Kafka -> in-memory views per session (state.ts) -> WebSocket; /api/ask is request-reply over Kafka,
 // /api/history queries ES, scene/GLB/audio are proxied from geo and tts. The current session follows f1.session.
 import { Kafka, logLevel } from "kafkajs";
-import { audioName, authorized, history, IMMUTABLE, proxy, validQuestion } from "./http";
+import { audioName, authorized, cleanHistory, history, IMMUTABLE, proxy, validQuestion } from "./http";
 import { apply, isStale, lifecycle, locations, remember, S, snapshot, telemetry, viewOf } from "./state";
 
 const GEO = process.env.GEO ?? "http://geo:8000";
@@ -21,13 +21,10 @@ const server = Bun.serve({
       return new Response("Autenticazione richiesta", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="PitWall"' } });
     if (url.pathname === "/ui") return Response.json({ clients: uiClients.size }); // polled by the replayer (race gate), which sends BASIC_AUTH
     if (url.pathname === "/ws") return srv.upgrade(req) ? undefined : new Response("upgrade failed", { status: 400 });
-    if (url.pathname === "/api/ask" && req.method === "POST")
-      return ask(
-        await req.json().then(
-          (b) => b?.question,
-          () => null,
-        ),
-      );
+    if (url.pathname === "/api/ask" && req.method === "POST") {
+      const body = await req.json().catch(() => null);
+      return ask(body?.question, cleanHistory(body?.history));
+    }
     if (url.pathname === "/api/history") return history(Number(url.searchParams.get("driver")), S.life.session);
     // the scene follows the current session (always revalidated); versioned assets (?session=&v=) are immutable
     if (url.pathname === "/api/scene")
@@ -60,7 +57,7 @@ const server = Bun.serve({
 });
 
 /** Request-reply over Kafka: publishes the question with a correlation id and waits up to 90 s for the answer. */
-async function ask(question: unknown) {
+async function ask(question: unknown, turns: unknown[]) {
   if (!validQuestion(question)) return Response.json({ error: "domanda vuota o troppo lunga" }, { status: 400 });
   const id = crypto.randomUUID();
   const reply = new Promise((resolve) => {
@@ -76,7 +73,7 @@ async function ask(question: unknown) {
   try {
     await producer.send({
       topic: "f1.questions",
-      messages: [{ key: id, value: JSON.stringify({ id, question, session_key: S.life.session }) }],
+      messages: [{ key: id, value: JSON.stringify({ id, question, history: turns, session_key: S.life.session }) }],
     });
   } catch {
     pending.get(id)?.({ id, answer: "Kafka non raggiungibile.", source: "error" }); // clears the timer and the entry

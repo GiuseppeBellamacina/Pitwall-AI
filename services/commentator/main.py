@@ -14,6 +14,7 @@ import uuid
 from collections import deque
 from pathlib import Path
 
+import httpx
 import prompts
 import tools
 from confluent_kafka import OFFSET_BEGINNING, Consumer, KafkaError, Producer, TopicPartition
@@ -24,9 +25,11 @@ KAFKA = os.getenv("KAFKA", "kafka:9092")
 MODEL = os.getenv("MODEL", "qwen3:4b-instruct")
 EVERY = float(os.getenv("COMMENTARY_EVERY", "8"))  # min seconds between two commentary lines
 COMMENTARY_LLM = os.getenv("COMMENTARY_LLM", "false").lower() == "true"  # default: template commentary, LLM only for the engineer
-BATCH = int(os.getenv("COMMENTARY_BATCH", "6"))  # LLM mode: events summarized per line, out of those accumulated while speaking
+BATCH = int(os.getenv("COMMENTARY_BATCH", "4"))  # LLM mode: events summarized per line, out of those accumulated while speaking
+PAUSE = float(os.getenv("COMMENTARY_PAUSE", "3"))  # LLM mode: seconds of silence left between two lines
+IDLE = float(os.getenv("COMMENTARY_IDLE", "20"))  # seconds without news before a neutral recap fills the silence
 VOICE_RATE = float(os.getenv("VOICE_RATE", "1.15"))  # keep equal to VOICE_RATE in web/src/App.tsx (playback speed)
-STATE_TOPICS = ["f1.drivers", "f1.insights", "f1.events", "f1.race_control", "f1.session"]
+STATE_TOPICS = ["f1.drivers", "f1.insights", "f1.events", "f1.race_control", "f1.weather", "f1.session"]
 # current session + Kafka timestamp of each session's latest announcement (older messages = previous playlist lap)
 SESSION = {"current": None, "started": {}}
 HEARTBEAT = Path("/tmp/alive")  # touched every loop: the container healthcheck checks it is fresh
@@ -56,7 +59,7 @@ class Breaker:
 class Speaker:
     """Tracks when the voice will be free, so the next line is prepared while the previous one is still spoken."""
 
-    def __init__(self, rate=1.15, lead=5.0, timeout=40.0):
+    def __init__(self, rate=1.15, lead=5.0, timeout=25.0):
         self.rate, self.lead, self.timeout = rate, lead, timeout
         self.awaiting = None  # (text, published at)
         self.until = 0.0  # when the audio already announced ends
@@ -82,6 +85,27 @@ narrated = set()  # (type, driver, date) of events already talked about
 llm = Client(host=os.getenv("OLLAMA_HOST", "http://ollama:11434"), timeout=float(os.getenv("LLM_TIMEOUT", "60")))
 breaker = Breaker()
 producer = Producer({"bootstrap.servers": KAFKA})
+
+
+def warm_up(client=None, budget=300.0) -> bool:
+    """Load the model into memory before the race: the first call takes up to a minute and would land on the first
+    commentary line. main() touches no heartbeat until this returns, so the container is not healthy (and start.ps1
+    does not open the UI) while the model loads. No LLM reachable (no GPU override): skip at once, templates are used."""
+    client = client or llm
+    deadline = time.time() + budget
+    while time.time() < deadline:
+        try:
+            client.chat(model=MODEL, messages=[{"role": "user", "content": "ok"}], think=False, options={"num_predict": 1})
+            print(f"model {MODEL} loaded", flush=True)
+            return True
+        except (ConnectionError, httpx.ConnectError):
+            print("LLM not reachable: skipping warm-up", flush=True)
+            return False
+        except Exception as e:  # timeout while the model loads: try again
+            print(f"warm-up: {e!r}, retrying", flush=True)
+            time.sleep(2)
+    print("warm-up gave up: the breaker will fall back to templates", flush=True)
+    return False
 
 
 def clean(text: str) -> str:
@@ -125,12 +149,16 @@ def narrate(pending):
     speaker.said(text, time.time())
 
 
-def answer(question: str) -> tuple[str, str]:
+def answer(question: str, history: list[dict] | None = None) -> tuple[str, str]:
     """Race-engineer answer: tool-calling LLM loop, offline fallback when the breaker is open."""
     fns = {f.__name__: f for f in tools.TOOLS}
 
     def agent():
-        msgs = [{"role": "system", "content": prompts.ENGINEER}, {"role": "user", "content": question}]
+        msgs = [
+            {"role": "system", "content": f"{prompts.ENGINEER}\n\n{prompts.engineer_context()}"},
+            *(history or []),
+            {"role": "user", "content": question},
+        ]
         deadline = time.time() + 90  # total budget: the loop also feeds the heartbeat and the state consumer
         for _ in range(5):
             HEARTBEAT.touch()
@@ -171,6 +199,7 @@ def preload_sessions() -> int:
         if v.get("type") == "session_start":
             SESSION.update(current=v["session_key"], card=v.get("card") or {})
             SESSION["started"][v["session_key"]] = until
+        tools.track_phase(v, SESSION["current"])
     c.close()
     return until
 
@@ -184,6 +213,7 @@ def lifecycle(v: dict, ts: int) -> str | None:
         tools.reset()
     elif v.get("session_key") != SESSION["current"]:
         return None
+    tools.track_phase(v, SESSION["current"])
     if kind == "race_start":
         return prompts.start_line(SESSION.get("card") or {})
     if kind == "session_end":
@@ -192,6 +222,8 @@ def lifecycle(v: dict, ts: int) -> str | None:
 
 
 def main():
+    if ROLE == "engineer" or COMMENTARY_LLM:  # the commentary role uses the LLM only in LLM mode
+        warm_up()
     preloaded = preload_sessions()
     conf = {"bootstrap.servers": KAFKA, "enable.auto.commit": False}
     state = Consumer({**conf, "group.id": f"{ROLE}-{uuid.uuid4()}", "auto.offset.reset": "earliest"})
@@ -237,7 +269,10 @@ def main():
                 pending = (pending + events)[-60:]
         now = time.time()
         # template mode: fixed rhythm; LLM mode: paced by the voice, so what piles up while it speaks is summarized in one go
-        if ROLE == "commentary" and pending and (speaker.free(now) and now - last > 2 if COMMENTARY_LLM else now - last > EVERY):
+        if ROLE == "commentary" and not pending and now - last > IDLE and tools.STATE["phase"] == "racing":
+            recap = prompts.recap_event()  # quiet stretch: tell a true fact instead of leaving the voice silent
+            pending = [recap] if recap else []
+        if ROLE == "commentary" and pending and (speaker.free(now, -PAUSE) and now - last > 2 if COMMENTARY_LLM else now - last > EVERY):
             narrate(pending)
             pending, last = [], time.time()
         if questions:
@@ -248,7 +283,7 @@ def main():
                     continue
                 try:
                     q = json.loads(m.value())
-                    text, source = answer(q["question"])
+                    text, source = answer(q["question"], q.get("history"))
                     print(f"Q: {q['question']}\nA[{source}]: {text}", flush=True)
                     send("f1.answers", q["id"], {"id": q["id"], "question": q["question"], "answer": text, "source": source})
                 except Exception as e:  # poison question: DLQ, keep serving

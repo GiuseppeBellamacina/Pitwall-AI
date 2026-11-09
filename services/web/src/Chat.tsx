@@ -11,6 +11,7 @@ export default function Chat() {
 
   async function ask(question: string) {
     if (!question.trim() || busy) return;
+    const history = msgs.filter((m) => m.source !== "error").map((m) => ({ role: m.who === "me" ? "user" : "assistant", content: m.text }));
     setMsgs((m) => [...m, { who: "me", text: question }]);
     setQ("");
     setBusy(true);
@@ -18,7 +19,7 @@ export default function Chat() {
       const r = await fetch("/api/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question }),
+        body: JSON.stringify({ question, history }),
       }).then((r) => r.json());
       setMsgs((m) => [...m, { who: "ai", text: r.answer ?? r.error, source: r.source }]);
     } catch {

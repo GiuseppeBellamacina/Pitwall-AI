@@ -3,20 +3,23 @@ event priority, template commentary (LLM off or breaker open), race-control tran
 
 import re
 
-from tools import STATE, get_driver, standings_rows, strategy_alerts
+from tools import STATE, get_driver, get_race_info, standings_rows, strategy_alerts
 from tools import surname as name
 
 COMMENTARY = """Sei il telecronista italiano di Formula 1 di PitWall AI: energico, competente, mai banale.
 Ti passo la classifica, gli eventi accumulati MENTRE stavi parlando e le tue ultime frasi.
-Scegli solo i fatti più importanti e raccontali in 1-2 frasi brevi (massimo 25 parole), continuando il discorso.
+Scegli solo i fatti più importanti e raccontali in 1-2 frasi brevi (massimo 18 parole), continuando il discorso.
 Non ripetere MAI ciò che hai già detto nelle tue ultime frasi (né le stesse parole): la classifica serve solo come contesto, non recitarla.
 Non inventare dettagli che non sono negli eventi (frenate, accelerazioni, nazionalità, sensazioni).
 È una gara (mai "partita"). Chiama i piloti per cognome. Scrivi le posizioni come P7, P10. Usa solo i fatti forniti, non inventare numeri.
 Niente elenchi, niente emoji, niente premesse."""
 
 ENGINEER = """Sei il race engineer di PitWall AI. Rispondi in italiano, conciso (max 80 parole), come via radio al box.
-Usa SEMPRE i tool per leggere i dati live e basati solo su quelli. Distacchi in secondi, gomme come mescola + età in giri.
-Se un dato non c'è, dillo chiaramente."""
+Qui sotto hai il CONTESTO GARA con i dati live: usalo per rispondere subito, senza inventare nulla che non c'è.
+Per il dettaglio di un pilota o un confronto puoi chiamare i tool (mai scrivere il nome di un tool nel testo della risposta).
+Se la domanda usa "lui", "e di Verstappen?", "di che squadra è?", ricava il pilota dalla conversazione precedente.
+Per "chi farà pit stop" usa la riga PROSSIMI AL PIT (probabilità più alta), non il leader. Rispondi solo a ciò che è stato chiesto, senza aggiungere altri dati. Distacchi in secondi, gomme come mescola + età in giri. Se un dato non c'è, dillo in una frase.
+Non rispondere a domande che non riguardano la gara: rifiuta in una frase e proponi un dato di gara."""
 
 PRIORITY = {
     "race_control": 0,
@@ -58,6 +61,7 @@ def describe(e: dict) -> str:
             f"{n} a {e['interval']:.1f}s da {name(ahead_of(e.get('pos')))}: duello in zona DRS per la P{(e.get('pos') or 2) - 1}"
         ),
         "race_control": lambda: f"direzione gara: {race_control_it(e['message'])}",
+        "recap": lambda: e["text"],
     }.get(e["type"], lambda: e["type"])()
 
 
@@ -116,6 +120,34 @@ def end_line(classification: list[dict]) -> str:
     return f"Bandiera a scacchi! Vince {names[0]}{podium}."
 
 
+_recap_turn = 0
+
+
+def recap_event() -> dict | None:
+    """A neutral fact about the race (leader, closest fight, oldest tyres), to fill a quiet stretch with something true.
+    Rotates through the facts so the same one is not told twice in a row; None before the race has data."""
+    global _recap_turn
+    cars = sorted((c for c in STATE["cars"].values() if c.get("pos")), key=lambda c: c["pos"])
+    if not cars or (cars[0].get("lap") or 0) < 2:
+        return None
+    n = lambda c: name(c["driver_number"])
+    facts = []
+    if len(cars) > 1 and cars[1].get("gap") is not None:
+        facts.append(f"{n(cars[0])} comanda con {cars[1]['gap']:.1f}s su {n(cars[1])}")
+    close = [c for c in cars[1:] if c.get("interval") is not None]
+    if close:
+        c = min(close, key=lambda c: c["interval"])
+        facts.append(f"{n(c)} è a {c['interval']:.1f}s da {name(ahead_of(c['pos']))}")
+    old = [c for c in cars if c.get("compound") and c.get("tyre_age")]
+    if old:
+        c = max(old, key=lambda c: c["tyre_age"])
+        facts.append(f"{n(c)} ha gomme {c['compound']} con {c['tyre_age']} giri")
+    if not facts:
+        return None
+    _recap_turn += 1
+    return {"type": "recap", "text": facts[_recap_turn % len(facts)], "date": f"recap{_recap_turn}"}
+
+
 def digest(pending: list[dict], n: int) -> list[dict]:
     """Keep the `n` most important events, only the latest per (type, driver)."""
     latest = {(e["type"], e.get("driver_number")): e for e in pending}
@@ -142,6 +174,42 @@ def commentary_prompt(events: list[dict], standings: list[dict], previous: list[
     ev = "\n".join(f"- {describe(e)}" for e in events)
     last = "\n\nTUE ULTIME FRASI (non ripeterle):\n" + "\n".join(f"- {t}" for t in previous) if previous else ""
     return f"CLASSIFICA:\n{top}\n\nEVENTI:\n{ev}{last}"
+
+
+def engineer_context() -> str:
+    """Live snapshot for the engineer's system prompt: race card, standings with team and tyres, latest events, final result."""
+    info = get_race_info()
+    w = info["weather"] or {}
+    best = info["fastest_lap"]
+    head = (
+        f"Gara: {info['race'] or '-'} ({info['circuit'] or '-'}, {info['country'] or '-'}), giro {info['current_lap']}/{info['total_laps'] or '?'}, "
+        f"fase: {info['phase']}. Meteo: aria {w.get('air_temperature', '-')}°C, pista {w.get('track_temperature', '-')}°C, pioggia {'sì' if w.get('rainfall') else 'no'}. "
+        f"Giro veloce: {best['driver'] + ' ' + lap_time(best['time_s']) if best else 'nessuno'}."
+    )
+    cell = lambda v, unit="": "-" if v is None else f"{v}{unit}"
+    rows = [
+        f"P{r['pos']} {r['surname']} ({r['team']}, #{r['number']}): gap {cell(r['gap_to_leader'], 's')}, davanti {cell(r['interval_ahead'], 's')}, "
+        f"gomme {cell(r['compound'])} {cell(r['tyre_age'])} giri, {r['pit_stops']} pit, ultimo giro {lap_time(r['last_lap'])}, "
+        f"degrado {cell(r['degradation_s_per_lap'], ' s/giro')}, prob. pit {round((r['pit_probability'] or 0) * 100)}%"
+        for r in standings_rows()
+    ]
+    events = [f"- giro {e['lap']}: {describe(e)}" for e in STATE["events"] if e.get("type") in PRIORITY][-8:]
+    out = [head, "CLASSIFICA:", *rows]
+    out.append(
+        "PROSSIMI AL PIT (probabilità più alta): "
+        + ", ".join(f"{r['surname']} {round((r['pit_probability'] or 0) * 100)}%" for r in strategy_alerts()["next_to_pit"])
+    )
+    if events:
+        out += ["ULTIMI EVENTI:", *events]
+    if info["race_control"]:
+        out += ["DIREZIONE GARA:", *[f"- {m}" for m in info["race_control"][-4:]]]
+    if info.get("winner"):
+        out += [
+            "RISULTATO FINALE: "
+            + ", ".join(f"P{r['pos']} {r['driver']} ({r['team']})" for r in info["classification"][:10])
+            + f". Vincitore: {info['winner']}."
+        ]
+    return "CONTESTO GARA (live):\n" + "\n".join(out)
 
 
 def offline_answer(question: str) -> str:
