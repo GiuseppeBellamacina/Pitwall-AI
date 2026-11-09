@@ -140,6 +140,19 @@ def densify(line, step=5.0):
 
 
 # ---------- download ----------
+def write_atomic(path: Path, data: bytes | str):
+    """tmp + rename, so a container stopped mid-write never leaves a corrupt cache file that later builds trust."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data) if isinstance(data, bytes) else tmp.write_text(data)
+    tmp.replace(path)
+
+
+def save_jpeg(img, path: Path, quality: int):
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=quality)
+    write_atomic(path, buf.getvalue())
+
+
 def get(url, **kw):
     for attempt in range(3):
         try:
@@ -162,7 +175,7 @@ def overpass(query, cache: Path, name: str):
             try:
                 r = httpx.post(url, data={"data": f"[out:json][timeout:90];{query}"}, headers=UA, timeout=120)
                 if r.status_code == 200 and r.text.startswith("{"):
-                    f.write_text(json.dumps(els := r.json()["elements"]))
+                    write_atomic(f, json.dumps(els := r.json()["elements"]))
                     return els
                 print(f"overpass {url.split('/')[2]}: HTTP {r.status_code}", flush=True)
             except httpx.HTTPError as e:
@@ -325,7 +338,7 @@ def georef(session, outline, circuit, cache):
         cache,
     )
     sat.thumbnail((4096, 4096))
-    sat.convert("RGB").save(cache / "satellite.jpg", quality=85)
+    save_jpeg(sat.convert("RGB"), cache / "satellite.jpg", 85)
     # east/north in the F1 frame (for the sun)
     east, north = (fr.R * fr.m).round(5).tolist()
     return {
@@ -369,7 +382,7 @@ def tile(url, z, x, y, cache: Path):
     f = cache / "tiles" / f"{url.split('/')[2].split('.')[0]}_{z}_{x}_{y}"
     if not f.exists():
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_bytes(get(url.format(z=z, x=x, y=y)).content)
+        write_atomic(f, get(url.format(z=z, x=x, y=y)).content)
     return Image.open(io.BytesIO(f.read_bytes())).convert("RGB")
 
 
@@ -477,12 +490,12 @@ def client_payload(scene: dict, cache: Path) -> bytes:
     if geo:
         glb = cache / "buildings.glb"
         if not glb.exists():
-            glb.write_bytes(buildings_glb(geo))
+            write_atomic(glb, buildings_glb(geo))
         low = cache / "satellite-low.jpg"
         if not low.exists() and (cache / "satellite.jpg").exists():
             img = Image.open(cache / "satellite.jpg")
             img.thumbnail((2048, 2048))
-            img.save(low, quality=82)
+            save_jpeg(img, low, 82)
         q = f"session={cache.name}&v={int(glb.stat().st_mtime)}"  # v busts caches
         geo = {k: v for k, v in geo.items() if k not in ("buildings", "woods")}
         geo.update(
@@ -495,24 +508,31 @@ def client_payload(scene: dict, cache: Path) -> bytes:
     return json.dumps({**scene, "geo": geo} if geo else scene).encode()
 
 
+RETRY = 300  # seconds before a failed scene is built again (public map services often fail once)
+
+
 def worker():
-    """Build each race scene in background if scene.json is missing (atomic write); errors kept per session."""
-    for session in RACES:
-        cache = DATA / session
-        f = cache / "scene.json"
-        try:
-            while not (cache / "session.json").exists():  # written by the replayer
-                time.sleep(5)
-            if not f.exists():
-                print(f"[{session}] building the scene…", flush=True)
-                tmp = f.with_suffix(".tmp")
-                tmp.write_text(json.dumps(build(cache)))
-                tmp.rename(f)
-            state["scenes"][session] = client_payload(json.loads(f.read_text()), cache)
-            print(f"[{session}] scene ready ({len(state['scenes'][session]) // 1024} KB)", flush=True)
-        except Exception as e:
-            state["errors"][session] = repr(e)
-            print(f"[{session}] scene unavailable: {e!r}", flush=True)
+    """Build each race scene in background if scene.json is missing (atomic write); failed ones are retried until they work."""
+    todo = list(RACES)
+    while todo:
+        for session in list(todo):
+            cache = DATA / session
+            f = cache / "scene.json"
+            try:
+                while not (cache / "session.json").exists():  # written by the replayer
+                    time.sleep(5)
+                if not f.exists():
+                    print(f"[{session}] building the scene…", flush=True)
+                    write_atomic(f, json.dumps(build(cache)))
+                state["scenes"][session] = client_payload(json.loads(f.read_text()), cache)
+                state["errors"].pop(session, None)
+                todo.remove(session)
+                print(f"[{session}] scene ready ({len(state['scenes'][session]) // 1024} KB)", flush=True)
+            except Exception as e:
+                state["errors"][session] = repr(e)
+                print(f"[{session}] scene unavailable, retry in {RETRY} s: {e!r}", flush=True)
+        if todo:
+            time.sleep(RETRY)
 
 
 class Handler(BaseHTTPRequestHandler):

@@ -4,6 +4,8 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev
 COPY *.py ./
-# fetch the Kafka connector at build time (no download at runtime)
-RUN uv run python -c "from job import spark_session; spark_session().stop()"
+# non-root: the checkpoint volume and the connector cache (fetched at build time, no download at runtime) belong to this user
+RUN useradd -m -u 1000 app && mkdir /checkpoints && chown app /app /checkpoints
+USER app
+RUN uv run --no-sync python -c "from job import spark_session; spark_session().stop()"
 CMD ["uv", "run", "--no-sync", "python", "job.py"]

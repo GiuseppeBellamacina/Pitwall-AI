@@ -131,7 +131,11 @@ def answer(question: str) -> tuple[str, str]:
 
     def agent():
         msgs = [{"role": "system", "content": prompts.ENGINEER}, {"role": "user", "content": question}]
+        deadline = time.time() + 90  # total budget: the loop also feeds the heartbeat and the state consumer
         for _ in range(5):
+            HEARTBEAT.touch()
+            if time.time() > deadline:
+                break
             msg = llm.chat(
                 model=MODEL, messages=msgs, tools=tools.TOOLS, think=False, options={"temperature": 0.2, "num_predict": 250}
             ).message
@@ -140,7 +144,10 @@ def answer(question: str) -> tuple[str, str]:
             msgs.append(msg)
             for call in msg.tool_calls:
                 fn = fns.get(call.function.name)
-                out = fn(**call.function.arguments) if fn else {"error": "tool sconosciuto"}
+                try:
+                    out = fn(**call.function.arguments) if fn else {"error": "tool sconosciuto"}
+                except Exception as e:  # bad arguments from the model: let it correct itself, do not open the breaker
+                    out = {"error": repr(e)}
                 msgs.append({"role": "tool", "content": json.dumps(out, ensure_ascii=False), "tool_name": call.function.name})
         return "Non sono riuscito a completare l'analisi.", "llm"
 
@@ -239,10 +246,17 @@ def main():
                     continue
                 if m.timestamp()[1] < time.time() * 1000 - 60_000:  # older than 60 s: the gateway already timed out
                     continue
-                q = json.loads(m.value())
-                text, source = answer(q["question"])
-                print(f"Q: {q['question']}\nA[{source}]: {text}", flush=True)
-                send("f1.answers", q["id"], {"id": q["id"], "question": q["question"], "answer": text, "source": source})
+                try:
+                    q = json.loads(m.value())
+                    text, source = answer(q["question"])
+                    print(f"Q: {q['question']}\nA[{source}]: {text}", flush=True)
+                    send("f1.answers", q["id"], {"id": q["id"], "question": q["question"], "answer": text, "source": source})
+                except Exception as e:  # poison question: DLQ, keep serving
+                    send(
+                        "f1.dlq",
+                        "",
+                        {"source": ROLE, "topic": "f1.questions", "error": repr(e), "value": m.value().decode(errors="replace")},
+                    )
 
 
 if __name__ == "__main__":

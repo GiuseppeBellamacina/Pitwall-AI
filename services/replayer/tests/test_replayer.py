@@ -71,3 +71,18 @@ def test_wait_ui_blocks_until_a_client_connects(monkeypatch):
     monkeypatch.setattr(main, "nap", sleeps.append)  # nap = sleep + heartbeat touch
     main.Conductor.wait_ui(object.__new__(main.Conductor))
     assert len(sleeps) == 3  # held for three polls, released on the fourth
+
+
+def test_wait_ui_sends_the_gateway_credentials(monkeypatch):
+    import main
+
+    seen = []
+
+    class R:
+        def json(self):
+            return {"clients": 1}
+
+    monkeypatch.setattr(main, "GATEWAY_AUTH", ("pitwall", "se:cret"))
+    monkeypatch.setattr(main.httpx, "get", lambda *a, **k: seen.append(k.get("auth")) or R())
+    main.Conductor.wait_ui(object.__new__(main.Conductor))
+    assert seen == [("pitwall", "se:cret")]  # the gateway protects /ui with BASIC_AUTH

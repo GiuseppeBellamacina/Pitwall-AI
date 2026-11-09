@@ -57,6 +57,7 @@ export default function Chat() {
       >
         <input
           value={q}
+          maxLength={500} /* the gateway refuses longer questions */
           onChange={(e) => setQ(e.target.value)}
           placeholder="Chiedi al race engineer…"
           aria-label="Domanda al race engineer"

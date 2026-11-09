@@ -1,154 +1,15 @@
-// Gateway / BFF: Kafka -> in-memory views per session -> WebSocket; /api/ask is request-reply over Kafka,
+// Gateway / BFF: Kafka -> in-memory views per session (state.ts) -> WebSocket; /api/ask is request-reply over Kafka,
 // /api/history queries ES, scene/GLB/audio are proxied from geo and tts. The current session follows f1.session.
-import { timingSafeEqual } from "node:crypto";
 import { Kafka, logLevel } from "kafkajs";
-import { Ghosts } from "./ghost";
+import { audioName, authorized, history, IMMUTABLE, proxy, validQuestion } from "./http";
+import { apply, isStale, lifecycle, locations, remember, S, snapshot, telemetry, viewOf } from "./state";
 
-const ES = process.env.ES ?? "http://elasticsearch:9200";
 const GEO = process.env.GEO ?? "http://geo:8000";
 const TTS = process.env.TTS ?? "http://tts:8000";
-// Optional HTTP Basic auth ("user:password") for a server reachable from the internet; unset = open (LAN/Tailscale).
-const AUTH = process.env.BASIC_AUTH ? `Basic ${Buffer.from(process.env.BASIC_AUTH).toString("base64")}` : null;
 const kafka = new Kafka({ clientId: "gateway", brokers: [process.env.KAFKA ?? "kafka:9092"], logLevel: logLevel.WARN });
 const producer = kafka.producer();
 
-/** Materialized view of one session, sent as a snapshot to every new client. */
-type View = {
-  drivers: Record<number, any>;
-  insights: Record<number, any>;
-  commentary: any[];
-  raceControl: any[];
-  weather: any;
-  track: number[][]; // circuit trace (x, y, z) from the first positions of one driver (fallback when geo has no scene)
-  trackDriver: number | null;
-  ghosts: Ghosts;
-  locations: Record<number, any>; // last known position per driver, so a client joining during a data gap (red flag) still sees the cars
-};
-const newView = (): View => ({
-  drivers: {},
-  insights: {},
-  commentary: [],
-  raceControl: [],
-  weather: null,
-  track: [],
-  trackDriver: null,
-  ghosts: new Ghosts(),
-  locations: {},
-});
-const views = new Map<number, View>();
-
-/** Race lifecycle as seen by the UI: phase, race card, timers (server epoch ms) and results. */
-type Lifecycle = {
-  session: number | null;
-  phase: "idle" | "prestart" | "racing" | "finished";
-  card?: any;
-  startAt?: number;
-  results?: any;
-  next?: any;
-  nextAt?: number;
-};
-let life: Lifecycle = { session: null, phase: "idle" };
-// Kafka timestamp of the latest session_start per session: older messages of that key are a previous playlist loop.
-const startedAt = new Map<number, number>();
-
-// Kafka orders only within a partition, so a race's data can arrive just before its session_start: keep the last RECENT_MS and re-apply after the reset.
-const RECENT_MS = 15_000;
-const recent: { at: number; topic: string; v: any; ts: number }[] = [];
-const LOW_RATE = new Set(["f1.drivers", "f1.insights", "f1.commentary", "f1.race_control", "f1.weather"]);
-
-const locations = new Map<number, any>(); // conflation: only the latest position per driver
-const telemetry = new Map<number, any>(); // same for telemetry (onboard HUD)
 const pending = new Map<string, (v: any) => void>(); // request-reply: correlation id -> resolver
-let sentTrack = 0; // track points already broadcast
-let preloadedUntil = -1; // Kafka timestamp of the last f1.session event applied by the preload
-const push = (arr: any[], v: any, max: number) => {
-  arr.push(v);
-  if (arr.length > max) arr.shift();
-};
-
-/** View of a session, created on demand; only the 3 most recent sessions are kept. */
-function viewOf(session: number) {
-  let v = views.get(session);
-  if (!v) {
-    v = newView();
-    views.set(session, v);
-    while (views.size > 3) views.delete(views.keys().next().value!);
-  }
-  return v;
-}
-
-/** Snapshot sent to new clients and broadcast when a new session starts. */
-function snapshot() {
-  const v = life.session != null ? viewOf(life.session) : newView();
-  const { ghosts: _g, trackDriver: _t, ...data } = v;
-  return { ...data, lifecycle: { ...life, serverNow: Date.now() } };
-}
-
-/** Advances the race lifecycle with an f1.session event. */
-function lifecycle(e: any, ts: number) {
-  switch (e.type) {
-    case "session_start": {
-      startedAt.set(e.session_key, ts);
-      const fresh = views.set(e.session_key, newView()).get(e.session_key)!; // a repeated race starts from a clean view
-      for (const r of recent) if (r.v.session_key === e.session_key && r.ts >= ts) apply(r.topic, r.v, fresh, false);
-      life = { session: e.session_key, phase: "prestart", card: e.card, startAt: e.start_in != null ? ts + e.start_in * 1000 : undefined };
-      sentTrack = 0;
-      return true;
-    }
-    case "countdown":
-      life = { ...life, startAt: ts + e.start_in * 1000 };
-      return true; // sent once the processor is ready
-    case "race_start":
-      life = { ...life, phase: "racing" };
-      return true;
-    case "session_end":
-      life = {
-        ...life,
-        phase: "finished",
-        results: { classification: e.classification, fastest_lap: e.fastest_lap },
-        next: e.next,
-        nextAt: ts + e.next_in * 1000,
-      };
-      return true;
-  }
-  return false;
-}
-
-/** Updates the session's view with a Kafka message. */
-function apply(topic: string, v: any, view: View, current: boolean) {
-  switch (topic) {
-    case "f1.drivers":
-      view.drivers[v.driver_number] = v;
-      break;
-    case "f1.insights":
-      view.insights[v.driver_number] = v;
-      break;
-    case "f1.commentary":
-      push(view.commentary, v, 40);
-      break;
-    case "f1.race_control":
-      push(view.raceControl, v, 20);
-      break;
-    case "f1.weather":
-      view.weather = v;
-      break;
-    case "f1.timing":
-      if (v.type === "lap" && v.date_start) view.ghosts.addLap(v.driver_number, Date.parse(v.date_start), v.lap_duration, v.is_pit_out_lap);
-      return false;
-    case "f1.telemetry":
-      if (current) telemetry.set(v.driver_number, v);
-      return false;
-    case "f1.location":
-      view.ghosts.addLocation(v.driver_number, Date.parse(v.date), v.x, v.y);
-      view.locations[v.driver_number] = v;
-      view.trackDriver ??= v.driver_number;
-      if (v.driver_number === view.trackDriver && view.track.length < 1500) view.track.push([v.x, v.y, v.z]);
-      if (current) locations.set(v.driver_number, v);
-      return false; // sent in batches by the timer
-  }
-  return current;
-}
-
 const uiClients = new Set<unknown>(); // open WebSockets: the replayer holds the race until one UI is on screen
 
 const server = Bun.serve({
@@ -156,19 +17,31 @@ const server = Bun.serve({
   async fetch(req, srv) {
     const url = new URL(req.url);
     if (url.pathname === "/health") return Response.json({ ok: true }); // container healthcheck: never behind auth
-    if (url.pathname === "/ui") return Response.json({ clients: uiClients.size }); // polled by the replayer (race gate), internal network only
     if (!authorized(req))
       return new Response("Autenticazione richiesta", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="PitWall"' } });
+    if (url.pathname === "/ui") return Response.json({ clients: uiClients.size }); // polled by the replayer (race gate), which sends BASIC_AUTH
     if (url.pathname === "/ws") return srv.upgrade(req) ? undefined : new Response("upgrade failed", { status: 400 });
-    if (url.pathname === "/api/ask" && req.method === "POST") return ask((await req.json()).question);
-    if (url.pathname === "/api/history") return history(Number(url.searchParams.get("driver")));
+    if (url.pathname === "/api/ask" && req.method === "POST")
+      return ask(
+        await req.json().then(
+          (b) => b?.question,
+          () => null,
+        ),
+      );
+    if (url.pathname === "/api/history") return history(Number(url.searchParams.get("driver")), S.life.session);
     // the scene follows the current session (always revalidated); versioned assets (?session=&v=) are immutable
     if (url.pathname === "/api/scene")
-      return proxy(`${GEO}/scene.json?session=${url.searchParams.get("session") ?? life.session ?? ""}`, { gzip: true, cache: "no-cache" });
+      return proxy(`${GEO}/scene.json?session=${encodeURIComponent(url.searchParams.get("session") ?? S.life.session ?? "")}`, {
+        gzip: true,
+        cache: "no-cache",
+      });
     if (url.pathname === "/api/buildings.glb") return proxy(`${GEO}/buildings.glb${url.search}`, { gzip: true, cache: IMMUTABLE });
     if (url.pathname === "/api/satellite.jpg") return proxy(`${GEO}/satellite.jpg${url.search}`, { cache: IMMUTABLE });
     if (url.pathname === "/api/satellite-low.jpg") return proxy(`${GEO}/satellite-low.jpg${url.search}`, { cache: IMMUTABLE });
-    if (url.pathname.startsWith("/api/audio/")) return proxy(`${TTS}/${url.pathname.split("/").pop()}`, { cache: IMMUTABLE });
+    if (url.pathname.startsWith("/api/audio/")) {
+      const name = audioName(url.pathname);
+      return name ? proxy(`${TTS}/${name}`, { cache: IMMUTABLE }) : new Response(null, { status: 404 });
+    }
     const file = Bun.file(`public${url.pathname === "/" ? "/index.html" : url.pathname}`);
     return new Response((await file.exists()) ? file : Bun.file("public/index.html"));
   },
@@ -187,69 +60,35 @@ const server = Bun.serve({
 });
 
 /** Request-reply over Kafka: publishes the question with a correlation id and waits up to 90 s for the answer. */
-async function ask(question: string) {
-  if (!question?.trim()) return Response.json({ error: "domanda vuota" }, { status: 400 });
+async function ask(question: unknown) {
+  if (!validQuestion(question)) return Response.json({ error: "domanda vuota o troppo lunga" }, { status: 400 });
   const id = crypto.randomUUID();
   const reply = new Promise((resolve) => {
-    pending.set(id, resolve);
-    setTimeout(
-      () => pending.delete(id) && resolve({ id, answer: "Timeout: il race engineer non ha risposto.", source: "timeout" }),
-      90_000,
-    );
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      resolve({ id, answer: "Timeout: il race engineer non ha risposto.", source: "timeout" });
+    }, 90_000);
+    pending.set(id, (v) => {
+      clearTimeout(timer);
+      resolve(v);
+    });
   });
-  await producer.send({
-    topic: "f1.questions",
-    messages: [{ key: id, value: JSON.stringify({ id, question, session_key: life.session }) }],
-  });
+  try {
+    await producer.send({
+      topic: "f1.questions",
+      messages: [{ key: id, value: JSON.stringify({ id, question, session_key: S.life.session }) }],
+    });
+  } catch {
+    pending.get(id)?.({ id, answer: "Kafka non raggiungibile.", source: "error" }); // clears the timer and the entry
+    pending.delete(id);
+  }
   return Response.json(await reply);
-}
-
-const IMMUTABLE = "public, max-age=31536000, immutable";
-
-/** Constant-time Basic auth check; browsers resend the credentials on the WebSocket upgrade too. */
-function authorized(req: Request) {
-  if (!AUTH) return true;
-  const got = Buffer.from(req.headers.get("authorization") ?? "");
-  const want = Buffer.from(AUTH);
-  return got.length === want.length && timingSafeEqual(got, want);
-}
-
-/** Proxies an internal service so the browser only talks to the gateway. */
-async function proxy(target: string, opts: { gzip?: boolean; cache?: string } = {}) {
-  const r = await fetch(target).catch(() => null);
-  if (!r?.ok) return new Response(null, { status: r?.status ?? 502 });
-  const headers: Record<string, string> = {
-    "Content-Type": r.headers.get("Content-Type") ?? "application/octet-stream",
-    "Cache-Control": opts.cache ?? "no-cache",
-  };
-  if (!opts.gzip) return new Response(r.body, { headers });
-  return new Response(Bun.gzipSync(new Uint8Array(await r.arrayBuffer())), { headers: { ...headers, "Content-Encoding": "gzip" } });
-}
-
-/** Lap history of a driver for the current session, from Elasticsearch (daily indices). */
-async function history(driver: number) {
-  const r = await fetch(`${ES}/f1-timing-*/_search`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      size: 100,
-      sort: [{ lap_number: "asc" }],
-      _source: ["lap_number", "lap_duration", "is_pit_out_lap"],
-      collapse: { field: "lap_number" }, // the same race may be indexed more than once (playlist loop)
-      query: {
-        bool: { filter: [{ term: { type: "lap" } }, { term: { driver_number: driver } }, { term: { session_key: life.session } }] },
-      },
-    }),
-  })
-    .then((r) => r.json())
-    .catch(() => null);
-  return Response.json((r?.hits?.hits ?? []).map((h: any) => h._source));
 }
 
 setInterval(() => {
   // every 200 ms: batched positions, telemetry and ghosts (latest value per driver)
-  if (!locations.size || life.session == null) return;
-  const view = viewOf(life.session);
+  if (!locations.size || S.life.session == null) return;
+  const view = viewOf(S.life.session);
   server.publish("live", JSON.stringify({ topic: "f1.location", data: [...locations.values()] }));
   server.publish("live", JSON.stringify({ topic: "f1.telemetry", data: [...telemetry.values()] }));
   server.publish(
@@ -268,10 +107,10 @@ setInterval(() => {
 
 setInterval(() => {
   // every 2 s while it grows: the fallback circuit trace (a client may have connected before it existed)
-  if (life.session == null) return;
-  const track = viewOf(life.session).track;
-  if (track.length === sentTrack) return;
-  sentTrack = track.length;
+  if (S.life.session == null) return;
+  const track = viewOf(S.life.session).track;
+  if (track.length === S.sentTrack) return;
+  S.sentTrack = track.length;
   server.publish("live", JSON.stringify({ topic: "track", data: track }));
 }, 2000);
 
@@ -293,7 +132,7 @@ async function preloadLifecycle() {
         } catch {
           /* malformed */
         }
-        preloadedUntil = Number(message.timestamp);
+        S.preloadedUntil = Number(message.timestamp);
         if (Number(message.offset) >= Number(high) - 1) done();
       },
     });
@@ -320,10 +159,10 @@ await consumer.run({
     } // malformed: handled by the upstream DLQ
     const ts = Number(message.timestamp);
     if (topic === "f1.session") {
-      if (ts <= preloadedUntil) return; // already applied by the preload
+      if (ts <= S.preloadedUntil) return; // already applied by the preload
       if (lifecycle(v, ts)) {
         if (v.type === "session_start") server.publish("live", JSON.stringify({ topic: "snapshot", data: snapshot() }));
-        else server.publish("live", JSON.stringify({ topic: "lifecycle", data: { ...life, serverNow: Date.now() } }));
+        else server.publish("live", JSON.stringify({ topic: "lifecycle", data: { ...S.life, serverNow: Date.now() } }));
       }
       return;
     }
@@ -337,12 +176,9 @@ await consumer.run({
       return;
     }
     const s = v.session_key;
-    if (s == null || ts < (startedAt.get(s) ?? 0)) return; // unknown session or a previous lap of the playlist
-    if (LOW_RATE.has(topic)) {
-      recent.push({ at: Date.now(), topic, v, ts });
-      while (recent.length && recent[0].at < Date.now() - RECENT_MS) recent.shift();
-    }
-    if (apply(topic, v, viewOf(s), s === life.session)) server.publish("live", JSON.stringify({ topic, data: v }));
+    if (isStale(s, ts)) return; // unknown session or a previous lap of the playlist
+    remember(topic, v, ts);
+    if (apply(topic, v, viewOf(s), s === S.life.session)) server.publish("live", JSON.stringify({ topic, data: v }));
   },
 });
 console.log("gateway on :3000");

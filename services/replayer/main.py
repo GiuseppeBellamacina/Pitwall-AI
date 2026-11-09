@@ -22,6 +22,10 @@ SPEED = float(os.getenv("SPEED", "5"))
 START_AT_MIN = float(os.getenv("START_AT_MIN", "0"))
 PRE_START = float(os.getenv("PRE_START", "30"))  # seconds of countdown + start lights, counted once everything is ready
 GATEWAY = os.getenv("GATEWAY", "http://gateway:3000")
+BASIC_AUTH = os.getenv("BASIC_AUTH", "")  # same credentials as the gateway
+if BASIC_AUTH and ":" not in BASIC_AUTH:
+    raise SystemExit("BASIC_AUTH must be user:password")
+GATEWAY_AUTH = tuple(BASIC_AUTH.split(":", 1)) if BASIC_AUTH else None
 WAIT_UI = os.getenv("WAIT_UI", "true").lower() == "true"  # hold every race until a UI is connected
 INTERMISSION = float(os.getenv("INTERMISSION", "45"))  # seconds between races (winner screen)
 AFTER_FLAG = timedelta(minutes=2)  # race time kept after the chequered flag
@@ -72,6 +76,13 @@ def get(endpoint: str, query: str) -> list[dict]:
     raise RuntimeError(f"OpenF1 {endpoint} unreachable")
 
 
+def write_atomic(path: Path, text: str):
+    """tmp + rename, so a crash never leaves a half-written cache file."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
 def save(path: Path, chunks):
     """Write chunks (already in time order) to gzip JSONL via tmp + rename, so a cache file is always complete."""
     tmp = path.with_suffix(".tmp")
@@ -91,11 +102,11 @@ def download(session: int) -> dict:
             print(f"[{session}] download {ep}", flush=True)
             save(p, [get(ep, f"session_key={session}")])
     if not (cache / "session.json").exists():
-        (cache / "session.json").write_text(json.dumps(get("sessions", f"session_key={session}")[0]))
+        write_atomic(cache / "session.json", json.dumps(get("sessions", f"session_key={session}")[0]))
     meta = json.loads((cache / "session.json").read_text())
     if not (cache / "meeting.json").exists():
         rows = get("meetings", f"meeting_key={meta['meeting_key']}")
-        (cache / "meeting.json").write_text(json.dumps(rows[0] if rows else {}))
+        write_atomic(cache / "meeting.json", json.dumps(rows[0] if rows else {}))
     meeting = json.loads((cache / "meeting.json").read_text())
     for ep in BIG:
         p = cache / f"{ep}.jsonl.gz"
@@ -290,7 +301,7 @@ class Conductor:
         shown = False
         while WAIT_UI:
             try:
-                if httpx.get(f"{GATEWAY}/ui", timeout=3).json()["clients"] > 0:
+                if httpx.get(f"{GATEWAY}/ui", timeout=3, auth=GATEWAY_AUTH).json()["clients"] > 0:
                     return
             except Exception:
                 pass  # gateway not up yet

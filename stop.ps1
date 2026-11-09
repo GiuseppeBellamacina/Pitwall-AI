@@ -11,5 +11,5 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
 docker compose down --remove-orphans  # also removes GPU-mode containers (ollama)
-foreach ($v in "pitwall_kafka", "pitwall_spark-checkpoints", "pitwall_es") { docker volume rm $v *> $null }
+foreach ($v in "pitwall_kafka", "pitwall_spark-checkpoints", "pitwall_es", "pitwall_tts-audio") { docker volume rm $v *> $null }
 Write-Host "PitWall stopped (./data cache and Ollama model kept)." -ForegroundColor Green

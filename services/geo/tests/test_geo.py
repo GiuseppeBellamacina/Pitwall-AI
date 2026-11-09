@@ -28,3 +28,12 @@ def test_logic():
     assert buildings_glb(geo)[:4] == b"glTF"
     trees = tree_spots(geo)
     assert 0 < len(trees) <= 7000 and all(0 <= t[0] <= 1000 for t in trees) and trees == tree_spots(geo)  # deterministic
+
+
+def test_write_atomic_leaves_no_temp_file(tmp_path):
+    from main import write_atomic
+
+    write_atomic(tmp_path / "a.json", "[1]")
+    write_atomic(tmp_path / "b.bin", b"\x00\x01")
+    assert (tmp_path / "a.json").read_text() == "[1]" and (tmp_path / "b.bin").read_bytes() == b"\x00\x01"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.json", "b.bin"]

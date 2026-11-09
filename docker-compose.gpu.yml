@@ -11,6 +11,7 @@ services:
   ollama:  # local LLM for the race engineer (and for commentary with COMMENTARY_LLM=true)
     <<: *gpu
     image: ollama/ollama:0.40.3
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
     volumes: [ollama:/root/.ollama]
     environment: { OLLAMA_KEEP_ALIVE: "-1" }
     healthcheck:

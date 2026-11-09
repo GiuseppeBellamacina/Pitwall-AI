@@ -43,8 +43,11 @@ function Wait-Until($what, [scriptblock]$test, $timeoutMin = 30) {
     }
     Write-Host " ok" -ForegroundColor Green
 }
-function Http-Ok($url) { try { (Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200 } catch { $false } }
-function Svc($json) { docker compose @files ps -a --format json | ForEach-Object { $_ | ConvertFrom-Json } }
+# BASIC_AUTH (user:password) protects every gateway path except /health: send it, or the scene wait would time out on 401
+$auth = Select-String -Path .env -Pattern '^BASIC_AUTH=(.+)' | Select-Object -First 1
+$headers = if ($auth) { @{ Authorization = "Basic " + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($auth.Matches[0].Groups[1].Value.Trim())) } } else { @{} }
+function Http-Ok($url) { try { (Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 3 -Headers $headers).StatusCode -eq 200 } catch { $false } }
+function Svc { docker compose @files ps -a --format json | ForEach-Object { $_ | ConvertFrom-Json } }
 
 Wait-Until "containers (healthy / init jobs completed)" {
     $bad = Svc | Where-Object {
@@ -55,7 +58,9 @@ Wait-Until "containers (healthy / init jobs completed)" {
 }
 Wait-Until "gateway" { Http-Ok "http://localhost:$port/health" } 5
 Wait-Until "voice engine (tts)" { [bool](docker compose @files logs tts 2>$null | Select-String "tts ready") }
-foreach ($r in $races) { Wait-Until "3D scene of race $r" { Http-Ok "http://localhost:$port/api/scene?session=$r" } 30 }
+# 200 = ready; 404 = geo failed (it keeps retrying in the background): the UI falls back to the simple map, do not hold the start
+function Scene-Settled($url) { try { (Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 3 -Headers $headers).StatusCode -eq 200 } catch { $_.Exception.Response.StatusCode.value__ -eq 404 } }
+foreach ($r in $races) { Wait-Until "3D scene of race $r" { Scene-Settled "http://localhost:$port/api/scene?session=$r" } 30 }
 if ($GPU) {
     $wav = @("voices\telecronista.wav") + @(Get-ChildItem voices -Filter *.wav -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) | Where-Object { Test-Path $_ } | Select-Object -First 1
     Write-Host "Voice: $(if ($wav) { "cloning $(Split-Path $wav -Leaf)" } else { 'built-in (put a .wav in voices\ to clone yours)' })" -ForegroundColor Cyan

@@ -20,6 +20,7 @@ from strategy import step
 KAFKA = os.getenv("KAFKA", "kafka:9092")
 CHECKPOINTS = Path("/checkpoints")
 HEARTBEAT = Path("/tmp/alive")  # touched by the control loop: the container healthcheck checks it is fresh
+MAX_CRASHES = 5  # consecutive query crashes tolerated within one session
 
 
 def spark_session():
@@ -98,7 +99,8 @@ def update(key, pdfs, state):
         for v in pdf["value"]:
             try:
                 r = json.loads(v)
-                assert r["driver_number"] is not None and r["type"] and r["date"], "missing required fields"
+                if r["driver_number"] is None or not r["type"] or not r["date"]:
+                    raise ValueError("missing required fields")
                 rows.append(r)
             except Exception as e:
                 bad.append(("f1.dlq", "", json.dumps({"source": "spark-stream", "error": repr(e), "value": v})))
@@ -169,15 +171,23 @@ class Processor:
         current = self.latest_start()
         if current:
             self.switch(*current)
+        crashes = 0
         while True:
             HEARTBEAT.touch()
             m = self.control.poll(1.0)
             if m is not None and not m.error():
                 v = json.loads(m.value())
                 if v.get("type") == "session_start":
+                    crashes = 0
                     self.switch(v["session_key"], m.timestamp()[1])
             if self.session and any(not q.isActive for q in self.queries):
-                print("a query stopped unexpectedly: restarting it", flush=True)
+                crashes += 1
+                if crashes > MAX_CRASHES:  # permanent fault: let Docker restart the container
+                    raise SystemExit("streaming queries keep stopping")
+                print(f"a query stopped unexpectedly: restarting it ({crashes}/{MAX_CRASHES})", flush=True)
+                for _ in range(5 * crashes):  # backoff, keeping the heartbeat alive
+                    HEARTBEAT.touch()
+                    time.sleep(1)
                 self.switch(*self.session, announce=False)
 
 

@@ -3,4 +3,6 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev
 COPY *.py ./
+RUN useradd -m -u 1000 app
+USER app
 CMD ["uv", "run", "--no-sync", "python", "-u", "main.py"]

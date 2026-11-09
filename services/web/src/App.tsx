@@ -128,7 +128,7 @@ export default function App() {
         <p>La pagina è arrivata, ma il collegamento in tempo reale con il server non si apre.</p>
         <ul>
           <li>
-            Sul server PitWall deve essere avviato con <code>start.ps1</code> o <code>start.sh</code>.
+            Sul server PitWall deve essere avviato con <code>start.ps1</code> (Windows) o <code>docker compose up -d</code> (Linux).
           </li>
           <li>Se ti colleghi da fuori, controlla che Tailscale sia attivo su entrambi i dispositivi.</li>
         </ul>
