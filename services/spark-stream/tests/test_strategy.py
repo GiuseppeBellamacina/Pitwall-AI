@@ -2,7 +2,7 @@
 
 import json
 
-from strategy import degradation, step, tyre_age
+from streaming.strategy import degradation, step, tyre_age
 
 
 def test_step():

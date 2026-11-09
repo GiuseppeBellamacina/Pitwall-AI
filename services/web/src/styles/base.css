@@ -1,0 +1,47 @@
+/* PitWall: color = information. Pit-board yellow is the only interaction color;
+   purple/green/red carry their timing-screen meaning. */
+:root {
+  --asphalt: #1a1e23;
+  --asphalt-2: #22272e;
+  --asphalt-3: #2c323a;
+  --line: #353c45;
+  --chalk: #ecebe4;
+  --chalk-dim: #9aa1aa;
+  --board: #ffd400;
+  --board-ink: #1a1500;
+  --purple: #b36bff;
+  --green: #3ccf6e;
+  --red: #ff4d3d;
+  --cond: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --text: "Barlow", system-ui, sans-serif;
+  color-scheme: dark;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  margin: 0;
+  background: var(--asphalt);
+  color: var(--chalk);
+  font: 15px / 1.45 var(--text);
+}
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+:focus-visible {
+  outline: 2px solid var(--board);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

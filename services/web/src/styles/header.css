@@ -1,0 +1,66 @@
+/* ---------- top bar ---------- */
+.bar {
+  grid-area: bar;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+.bar p {
+  margin: 0;
+  white-space: nowrap;
+}
+.bar h1 {
+  margin: 0;
+  font: 700 26px / 1 var(--cond);
+  letter-spacing: 0.5px;
+  padding: 4px 10px;
+  background: var(--board);
+  color: var(--board-ink);
+  transform: skewX(-8deg);
+}
+.race {
+  font: 500 18px var(--cond);
+}
+.race .lap {
+  margin-left: 14px;
+  color: var(--chalk-dim);
+}
+.race .lap b {
+  color: var(--chalk);
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+.flag {
+  font: 700 15px var(--cond);
+  padding: 2px 10px;
+  border-radius: 3px;
+}
+.flag.sc {
+  background: var(--board);
+  color: var(--board-ink);
+}
+.flag.red {
+  background: var(--red);
+  color: #fff;
+}
+.rc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--chalk-dim);
+  font-size: 13px;
+}
+.wx {
+  color: var(--chalk-dim);
+  font-size: 13px;
+}
+.conn {
+  font-size: 13px;
+  color: var(--red);
+}
+.conn.on {
+  color: var(--green);
+}

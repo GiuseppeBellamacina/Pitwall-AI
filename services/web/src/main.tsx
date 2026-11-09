@@ -1,11 +1,12 @@
 import { createRoot } from "react-dom/client";
 import App from "./App";
-import { ErrorBoundary, FullScreen } from "./Screens";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { FullScreen } from "./components/FullScreen";
 import "@fontsource/barlow/400.css";
 import "@fontsource/barlow/600.css";
 import "@fontsource/barlow-condensed/500.css";
 import "@fontsource/barlow-condensed/700.css";
-import "./styles.css";
+import "./styles/index.css";
 
 // Last line of defense: an unexpected render error shows a recoverable screen instead of a blank page.
 createRoot(document.getElementById("root")!).render(

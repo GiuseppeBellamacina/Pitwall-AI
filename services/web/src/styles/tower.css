@@ -1,0 +1,154 @@
+/* ---------- timing tower ---------- */
+.tower {
+  grid-area: tower;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--asphalt-2);
+  border-radius: 8px;
+  padding: 8px;
+}
+.tower-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.tower-tabs button {
+  flex: 1;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 5px;
+  font: 500 15px var(--cond);
+  color: var(--chalk-dim);
+}
+.tower-tabs button[aria-selected="true"] {
+  background: var(--asphalt-3);
+  color: var(--chalk);
+  border-color: var(--chalk-dim);
+}
+.tower-head,
+.row {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) 78px 52px 70px 30px;
+  align-items: center;
+  gap: 7px;
+}
+.tower-head {
+  padding: 0 8px 4px;
+  font-size: 11px;
+  color: var(--chalk-dim);
+}
+.tower-head span:nth-child(3),
+.tower-head span:nth-child(5) {
+  text-align: right;
+}
+.tower-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 2px;
+}
+.tower-rows li {
+  min-height: 0;
+}
+.row {
+  width: 100%;
+  height: 100%;
+  padding: 0 8px;
+  background: var(--asphalt);
+  border: 1px solid transparent;
+  border-radius: 4px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+.row:hover {
+  background: var(--asphalt-3);
+}
+.row.sel {
+  border-color: var(--board);
+  box-shadow: inset 4px 0 0 var(--board);
+}
+.row.fight .gap {
+  color: var(--board);
+}
+.row.fight .pos {
+  box-shadow: inset -3px 0 0 var(--board);
+}
+.pos {
+  font: 700 22px / 1 var(--cond);
+  text-align: right;
+  padding-right: 6px;
+}
+.who {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  border-left: 4px solid var(--team);
+  padding-left: 8px;
+}
+.who b {
+  font: 700 20px / 1 var(--cond);
+  letter-spacing: 0.3px;
+}
+.gap {
+  text-align: right;
+  font: 500 17px var(--cond);
+}
+.gap .up {
+  color: var(--green);
+  font-style: normal;
+}
+.gap .down {
+  color: var(--red);
+  font-style: normal;
+}
+.gap i {
+  font-style: normal;
+}
+.tyre {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font: 500 15px var(--cond);
+  color: var(--chalk-dim);
+}
+.tyre i {
+  display: inline-grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  border: 3px solid;
+  border-radius: 50%;
+  font: 700 11px var(--cond);
+  font-style: normal;
+  color: var(--chalk);
+}
+.last {
+  text-align: right;
+  font: 500 16px var(--cond);
+}
+.last.best {
+  color: var(--purple);
+}
+.pit {
+  height: 6px;
+  background: var(--asphalt-3);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.pit i {
+  display: block;
+  height: 100%;
+  background: var(--chalk-dim);
+}
+.tower-foot {
+  margin: 6px 4px 0;
+  font-size: 12px;
+  color: var(--chalk-dim);
+}

@@ -1,0 +1,10 @@
+/* ---------- desktop grid: tower | stage, single screen ---------- */
+.app {
+  height: 100vh;
+  display: grid;
+  grid-template-columns: 400px minmax(0, 1fr);
+  grid-template-rows: 52px minmax(0, 1fr) 196px;
+  grid-template-areas: "bar bar" "tower stage" "tower deck";
+  gap: 10px;
+  padding: 0 10px 10px;
+}

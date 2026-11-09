@@ -1,0 +1,98 @@
+/* ---------- HUD onboard ---------- */
+.hud {
+  position: absolute;
+  left: 12px;
+  top: 84px;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: auto auto auto;
+  grid-template-areas: "who who delta" "speed gear drs" "bars bars bars";
+  gap: 4px 12px;
+  align-items: end;
+  padding: 10px 14px 12px;
+  background: #0e1114e6;
+  border-radius: 6px;
+  min-width: 250px;
+  font-variant-numeric: tabular-nums;
+}
+.hud-who {
+  grid-area: who;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  border-left: 4px solid var(--team);
+  padding-left: 8px;
+  font: 700 18px var(--cond);
+}
+.hud-who span {
+  color: var(--chalk-dim);
+  font-weight: 500;
+}
+.hud-speed {
+  grid-area: speed;
+  font-family: var(--cond);
+}
+.hud-speed b {
+  font-size: 46px;
+  line-height: 0.9;
+}
+.hud-speed small {
+  margin-left: 4px;
+  color: var(--chalk-dim);
+  font-size: 13px;
+}
+.hud-gear {
+  grid-area: gear;
+  font: 700 40px / 0.9 var(--cond);
+  color: var(--board);
+}
+.hud-drs {
+  grid-area: drs;
+  justify-self: end;
+  font: 700 14px var(--cond);
+  padding: 2px 8px;
+  border-radius: 3px;
+  border: 1px solid var(--line);
+  color: var(--chalk-dim);
+}
+.hud-drs.on {
+  background: var(--green);
+  border-color: var(--green);
+  color: #04210f;
+}
+.hud-delta {
+  grid-area: delta;
+  justify-self: end;
+  font: 700 22px var(--cond);
+}
+.hud-delta.faster {
+  color: var(--green);
+}
+.hud-delta.slower {
+  color: var(--red);
+}
+.hud-bars {
+  grid-area: bars;
+  display: grid;
+  gap: 3px;
+}
+.hud-bars span {
+  height: 5px;
+  background: var(--asphalt-3);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.hud-bars i {
+  display: block;
+  height: 100%;
+  transition: width 0.15s linear;
+}
+.hud-bars .rpm i {
+  background: var(--chalk);
+}
+.hud-bars .thr i {
+  background: var(--green);
+}
+.hud-bars .brk i {
+  background: var(--red);
+}

@@ -13,5 +13,6 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --extra ${ENGINE}
 COPY --from=voices /voices /voices
-COPY *.py ./
+COPY main.py ./
+COPY tts ./tts
 CMD ["uv", "run", "--no-sync", "python", "-u", "main.py"]

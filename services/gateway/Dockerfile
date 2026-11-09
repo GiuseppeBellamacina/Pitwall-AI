@@ -10,8 +10,8 @@ FROM oven/bun:1.4.3-slim
 WORKDIR /app
 COPY gateway/package.json gateway/bun.lock ./
 RUN bun install --frozen-lockfile --production
-COPY gateway/index.ts gateway/state.ts gateway/http.ts gateway/ghost.ts ./
+COPY gateway/src ./src
 COPY --from=web /web/dist ./public
 ENV KAFKAJS_NO_PARTITIONER_WARNING=1
 USER bun
-CMD ["bun", "index.ts"]
+CMD ["bun", "src/index.ts"]

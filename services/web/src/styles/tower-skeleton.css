@@ -1,0 +1,24 @@
+/* tower skeleton while waiting for the first insights */
+.row.skeleton {
+  cursor: default;
+}
+.row.skeleton .pos {
+  color: var(--asphalt-3);
+}
+.bone {
+  grid-column: 2 / -1;
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--asphalt-3) 0%, #3a414b 50%, var(--asphalt-3) 100%) 0 0 / 200% 100%;
+  animation: bone 1.4s linear infinite;
+}
+@keyframes bone {
+  to {
+    background-position: -200% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bone {
+    animation: none;
+  }
+}

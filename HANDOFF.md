@@ -31,7 +31,7 @@ The table below was written at iteration 4; iteration 5 (section below) changed 
 ## Iteration 3 (2026-10-02)
 
 - **Grandstands:** they were rotated by 90° (`rotation.y = yaw - π/2`). Now parallel to the track, with tiers facing outward. `clearOfTrack()` discards grandstands and boxes too close to the track, on any circuit.
-- **Cars:** code-generated F1 car in `makeCar` (scene3d.ts): nose, sidepods, engine cover with airbox and fin, halo, wings with endplates, race number. Tyre sidewalls show the live compound color. Geometries shared between cars. Onboard uses a T-cam above the airbox.
+- **Cars:** code-generated F1 car in `makeCar` (web/src/scene/): nose, sidepods, engine cover with airbox and fin, halo, wings with endplates, race number. Tyre sidewalls show the live compound color. Geometries shared between cars. Onboard uses a T-cam above the airbox.
 - **Voice:**
   - `tts` has two engines (`TTS_ENGINE`): Piper (CPU, Italian and English voices) and Chatterbox Multilingual (GPU, via `docker-compose.gpu.yml`);
   - text is split by language (`lang_of`, `segments`);
@@ -64,7 +64,7 @@ Goal: backend on a server/PC, UI from any other PC, with no heavy work on the cl
 
 - **Favicon:** `services/web/public/favicon.svg` (yellow pit board, "P", chequered strip), plus PNG 32 px and a 180 px apple-touch icon rendered from it.
 - **Inline splash** in `index.html`: logo and the five start lights, painted before the JS bundle arrives.
-- **`Screens.tsx`:** `StartLights`, `FullScreen`, `ErrorBoundary`, `useCountdown`, `hasWebGL`.
+- **Shared screens:** `components/StartLights`, `FullScreen`, `ErrorBoundary`, `hooks/useCountdown`, `lib/webgl`.
 - **States:**
 
   | State | What the UI shows |
@@ -98,11 +98,11 @@ Goal: a TV-style endless broadcast. Races play one after the other with race car
   | `session_end` | replayer | Final classification (from the last positions), fastest lap, next race card, `next_in`. |
 
   Replayer per race: `session_start` → drivers → wait `processor_ready` → fast-forward of the pre-start state (no location/telemetry) so the tower shows the grid → `race_start` at the deadline → paced replay at `SPEED` (red-flag suspensions fast-forwarded, 30 s kept at both ends: Monaco 2024 stood still for 39 minutes and the UI looked frozen) → stop at chequered flag + 2 min of race time → `session_end` → sleep `INTERMISSION` → next race.
-- **spark-stream:** `Processor` in `job.py` follows `f1.session` (new `confluent-kafka` dependency). On each `session_start` it stops both queries, deletes old checkpoints, restarts them with `/checkpoints/<session>-<ts>`, `startingTimestamp` = announcement time (`startingOffsetsByTimestampStrategy=latest`, `failOnDataLoss=false`) and a `session_key` filter, then publishes `processor_ready`. The JVM stays up; crashed queries are restarted without re-announcing. Fixed: `strategy.degradation()` crashed on constant tyre age (`statistics.linear_regression`: "x is constant").
+- **spark-stream:** `Processor` in `streaming/processor.py` follows `f1.session` (new `confluent-kafka` dependency). On each `session_start` it stops both queries, deletes old checkpoints, restarts them with `/checkpoints/<session>-<ts>`, `startingTimestamp` = announcement time (`startingOffsetsByTimestampStrategy=latest`, `failOnDataLoss=false`) and a `session_key` filter, then publishes `processor_ready`. The JVM stays up; crashed queries are restarted without re-announcing. Fixed: `strategy.degradation()` crashed on constant tyre age (`statistics.linear_regression`: "x is constant").
 - **gateway:** per-session views (last 3); messages older than the latest `session_start` of the same session are dropped (previous lap of the playlist); lifecycle preloaded from `f1.session` before the main consumer; the snapshot carries `lifecycle` (session, phase `idle|prestart|racing|finished`, card, `startAt`, results, next, `nextAt`, `serverNow`); a new snapshot is broadcast on `session_start`, a `lifecycle` message on the others; `/api/scene?session=K`; history on `f1-timing-*` filtered by session.
 - **geo:** builds every race in `RACES` (waits for the replayer's `session.json`), serves `/scene.json?session=K` and per-session assets. Monaco: OSM tags only part of the street circuit as raceway (31.6 m error), so there is a fallback alignment on public roads (Overpass `highway` within 1800 m), accepted only if an independent raceway check gives a median ≤ 15 m: 1.4 m. Race laps from the data (Monaco 78 instead of 94 from the 305 km rule). Errors: Monaco 1.4 m, Monza 2.1 m, Imola 1.9 m.
 - **commentator/engineer:** follow `f1.session` (preload to the end), keep only the current session, reset the view at every `session_start`, tag outputs with the session. Commentary says `Semaforo verde a <place>, si parte!` at `race_start` and "Bandiera a scacchi! Vince X davanti a Y e Z." at `session_end`. **tts** no longer filters by session (latest-wins on whatever the commentator says).
-- **UI:** new `RaceScreens.tsx`: race card (GP and year, circuit and country, local date and time from `gmt_offset`, weather: air, track, humidity, wind, rain; laps) with countdown during prestart; big F1 start lights (one per second in the last 5 s, all out at `race_start` with "Via!"); waving chequered flag (5 s); then the winner screen replaces the map (winner, team, P2/P3, fastest lap, next race card, "Si parte tra N s"). The header shows place, local date and time and a weather chip. `useScene` refetches on session change. Timers use `serverNow` against clock skew; the first snapshot after opening the page does not replay the start/finish animations.
+- **UI:** new `components/race/` (`RaceScreens.tsx`): race card (GP and year, circuit and country, local date and time from `gmt_offset`, weather: air, track, humidity, wind, rain; laps) with countdown during prestart; big F1 start lights (one per second in the last 5 s, all out at `race_start` with "Via!"); waving chequered flag (5 s); then the winner screen replaces the map (winner, team, P2/P3, fastest lap, next race card, "Si parte tra N s"). The header shows place, local date and time and a weather chip. `useScene` refetches on session change. Timers use `serverNow` against clock skew; the first snapshot after opening the page does not replay the start/finish animations.
 - **Retention for the endless loop:** Kafka 1 h (10-minute segments) on `f1.location`, `f1.telemetry`, `f1.telemetry.agg`, 1 day on the others, `f1.drivers` compacted. Elasticsearch: daily indices `f1-<topic>-YYYY.MM.dd` (Logstash, `@timestamp` = ingestion time), ILM policy `f1-retention` deleting after 2 days (`es-setup`), Kibana data views `f1-<topic>-*`. Verified: retention configs applied, daily indices with the ILM policy attached.
 
 ### Two reported bugs: root causes
@@ -129,7 +129,7 @@ Done on the RTX 4070 SUPER PC (12 GB), all verified by logs, tests and API check
 
 **AI and voice**
 - `MODEL=gemma4:e4b` (benchmark in the README); markdown stripped from LLM replies.
-- **LLM commentary paced by the voice:** `Speaker` in `commentator/main.py`, fed by `f1.audio` (the tts now publishes `duration`). Events pile up while the voice speaks; the LLM summarizes up to `COMMENTARY_BATCH` of them; the next line is prepared shortly before the voice ends. Repeats are dropped (events narrated once, difflib similarity against the last 4 lines, last lines given to the prompt, random seed, repetition penalty).
+- **LLM commentary paced by the voice:** `Speaker` in `commentator/commentator/speaker.py`, fed by `f1.audio` (the tts now publishes `duration`). Events pile up while the voice speaks; the LLM summarizes up to `COMMENTARY_BATCH` of them; the next line is prepared shortly before the voice ends. Repeats are dropped (events narrated once, difflib similarity against the last 4 lines, last lines given to the prompt, random seed, repetition penalty).
 - **TTS:** Chatterbox crashed with `setuptools>=81` (`pkg_resources`): pinned `<81`. Pronunciation table (`PRONUNCIATION`), numbers spelled out with `num2words` (the raw "2377.5s" was misread; it was a real 40-minute red-flag stop at Monaco, now told as "fermo in pit lane da 40 minuti"), P7 → "pi sette", DRS → "dierresse". Reference voice: `voices/telecronista.wav` or any `.wav`, hot-reloaded; embedded once per file, warm-up at start. `pkuseg` volume caches the tokenizer model downloaded from GitHub at each start.
 - UI plays the voice at `VOICE_RATE` 1.15 with a queue of one instead of interrupting.
 
@@ -186,15 +186,15 @@ Done on the RTX 4070 SUPER PC (12 GB), all verified by logs, tests and API check
 Closed in iteration 5 (second pass): Kibana now has Lens charts (tyre degradation per driver, pit probability per driver, events per type) on the dashboard, imported from `kibana-objects.ndjson` (the Lens objects need `typeMigrationVersion: 8.9.0` or Kibana fails the import with a 500).
 
 ## Key files
-- `services/replayer/main.py`: `Conductor.run()` (race lifecycle), `race_window()`, `race_card()`, `final_results()`.
-- `services/spark-stream/job.py`: `Processor` (session switch, handshake).
-- `services/gateway/index.ts`: `lifecycle()`, `snapshot()`, `preloadLifecycle()`, per-session views.
-- `services/web/src/RaceScreens.tsx`: race card, start lights, chequered flag, winner screen.
-- `services/geo/main.py`: `coarse()` (FFT), `icp()` + `umeyama()`, `georef()` (with the public-road fallback), `race_laps()`, `sample_tiles()`.
-- `services/web/src/scene3d.ts`: scene builders (terrain, track, kerbs, gantry, grandstands, buildings, trees).
+- `services/replayer/replayer/`: `conductor.py` (`Conductor.run()`, race lifecycle), `race.py` (`race_window()`, `race_card()`, `final_results()`).
+- `services/spark-stream/streaming/processor.py`: `Processor` (session switch, handshake).
+- `services/gateway/src/state/` (`lifecycle()`, `snapshot()`, per-session views) and `src/kafka/preload.ts` (`preloadLifecycle()`).
+- `services/web/src/components/race/`: race card, start lights, chequered flag, winner screen.
+- `services/geo/geo/`: `registration.py` (`coarse()` FFT, `icp()`), `geometry.py` (`umeyama()`), `scene.py` (`georef()` with the public-road fallback, `race_laps()`), `sources/tiles.py` (`sample_tiles()`).
+- `services/web/src/scene/`: scene builders (`terrain`, `track`, `trackside`, `buildings`, `nature`, `car`).
 - `services/web/src/Track3D.tsx`: render loop, camera director, sun, ghost, battles.
 - `services/web/src/strategy.ts`: `pitSim`, `battles`, `predictedOrder`, `neutralization`.
-- `services/gateway/ghost.ts`: ghost lap and delta.
-- `services/tts/main.py` (`speakable`, `number_words`, `reference_voice`, engines), `services/spark-stream/strategy.py`, `services/commentator/{main,tools,prompts}.py` (`Speaker`, `narrate`, `digest`, `too_similar`).
-- `services/web/src/scene3d.ts`: `ground()` (road-aware height), `tilt()`, `makeTrack`, `makeBarriers`, `makeLamps`, `makeTrees`.
+- `services/gateway/src/state/ghost.ts`: ghost lap and delta.
+- `services/tts/tts/` (`text/pronunciation.py`: `speakable`, `number_words`; `engines/`: `reference_voice`, engines, `trim_tail`), `services/spark-stream/streaming/strategy.py`, `services/commentator/commentator/` (`speaker.py`, `commentary.py`: `narrate`, `prompts/events.py`: `digest`, `too_similar`).
+- `services/web/src/scene/`: `ground.ts` (`ground()` road-aware height, `tilt()`), `track.ts` (`makeTrack`, `makeBarriers`, `makeLamps`), `nature.ts` (`makeTrees`).
 - `services/setup/kibana.sh` + `kibana-objects.ndjson` (static Kibana saved objects: edit in Kibana and re-export, or edit the file).

@@ -1,0 +1,263 @@
+/* ---------- race lifecycle: race card, start lights, chequered flag, winner ---------- */
+.where {
+  color: var(--chalk-dim);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.race-screen {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
+  padding: 24px;
+  text-align: center;
+}
+.race-screen.prestart {
+  background: radial-gradient(ellipse at center, #101317e6 30%, #101317aa 80%);
+}
+.race-screen.lights-out {
+  pointer-events: none;
+}
+.race-screen.chequer {
+  background: #10131799;
+  pointer-events: none;
+}
+.race-screen.done {
+  background: var(--asphalt);
+}
+
+.race-card {
+  max-width: 560px;
+}
+.race-card h2 {
+  margin: 0;
+  font: 700 40px / 1.05 var(--cond);
+}
+.race-card .place {
+  margin: 4px 0 16px;
+  font: 500 20px var(--cond);
+  color: var(--board);
+}
+.race-card dl {
+  margin: 0;
+  display: grid;
+  gap: 6px;
+  text-align: left;
+}
+.race-card dl div {
+  display: grid;
+  grid-template-columns: 90px 1fr;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.race-card dt {
+  color: var(--chalk-dim);
+}
+.race-card dd {
+  margin: 0;
+}
+.race-card dd::first-letter {
+  text-transform: uppercase;
+}
+.race-card small {
+  color: var(--chalk-dim);
+}
+.countdown {
+  margin: 0;
+  font: 500 22px var(--cond);
+  color: var(--chalk-dim);
+}
+.countdown b {
+  color: var(--chalk);
+  font-size: 34px;
+  font-variant-numeric: tabular-nums;
+}
+
+.big-lights {
+  display: flex;
+  gap: 14px;
+  padding: 14px 18px;
+  background: #0c0e11;
+  border-radius: 10px;
+  box-shadow:
+    inset 0 0 0 3px #2b3038,
+    0 10px 40px #0008;
+}
+.big-lights span {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px;
+  background: #050607;
+  border-radius: 30px;
+}
+.big-lights i {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: #3a0d0b;
+  box-shadow: inset 0 -4px 8px #0008;
+  transition: background 0.08s;
+}
+.big-lights i.on {
+  background: radial-gradient(circle at 40% 35%, #ff8a7a, #e8261a 55%, #9b130b);
+  box-shadow:
+    0 0 22px #ff3b2a,
+    inset 0 -4px 8px #0006;
+}
+.go {
+  margin: 0;
+  font: 700 64px / 1 var(--cond);
+  color: var(--green);
+  text-shadow: 0 4px 24px #000;
+  animation: go 2.5s ease-out forwards;
+}
+@keyframes go {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  15% {
+    transform: scale(1.05);
+    opacity: 1;
+  }
+  75% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.flag-wave {
+  display: flex;
+  align-items: flex-start;
+  filter: drop-shadow(0 12px 30px #000a);
+}
+.flag-wave .pole {
+  width: 10px;
+  height: 340px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, #8a8f96, #e6e8ea 40%, #6b7077);
+}
+.flag-wave .cloth {
+  display: flex;
+  margin-top: 8px;
+}
+.flag-wave .cloth i {
+  width: 30px;
+  height: 210px;
+  transform-origin: top;
+  background: repeating-linear-gradient(180deg, #f4f4f0 0 30px, #121212 30px 60px);
+  animation: wave 1.1s ease-in-out infinite;
+}
+.flag-wave .cloth i.odd {
+  background: repeating-linear-gradient(180deg, #121212 0 30px, #f4f4f0 30px 60px);
+}
+@keyframes wave {
+  0%,
+  100% {
+    transform: translateY(-9px);
+    filter: brightness(1.08);
+  }
+  50% {
+    transform: translateY(9px);
+    filter: brightness(0.82);
+  }
+}
+
+.winner {
+  max-width: 640px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.winner-gp {
+  margin: 0;
+  color: var(--chalk-dim);
+  font: 500 20px var(--cond);
+}
+.winner h2 {
+  margin: 0;
+  font: 700 64px / 1 var(--cond);
+  border-left: 8px solid;
+  padding-left: 16px;
+}
+.winner-team {
+  margin: 0 0 14px;
+  color: var(--chalk-dim);
+}
+.podium {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  counter-reset: pos 1;
+}
+.podium li {
+  counter-increment: pos;
+  border-left: 5px solid;
+  padding: 6px 12px;
+  background: var(--asphalt-2);
+  border-radius: 4px;
+  text-align: left;
+  color: var(--chalk-dim);
+}
+.podium li::before {
+  content: "P" counter(pos) " ";
+  font: 700 16px var(--cond);
+  color: var(--board);
+}
+.podium b {
+  color: var(--chalk);
+}
+.fastest {
+  margin: 10px 0 0;
+  color: var(--chalk-dim);
+}
+.fastest b {
+  color: var(--purple);
+}
+.next {
+  margin-top: 26px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.next p {
+  margin: 0;
+}
+.next-in {
+  margin-top: 6px !important;
+  font: 700 30px var(--cond);
+  color: var(--board);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 900px) {
+  .where {
+    display: none;
+  }
+  .race-card h2,
+  .winner h2 {
+    font-size: 36px;
+  }
+  .big-lights i {
+    width: 30px;
+    height: 30px;
+  }
+  .flag-wave .pole {
+    height: 240px;
+  }
+  .flag-wave .cloth i {
+    width: 20px;
+    height: 140px;
+  }
+}

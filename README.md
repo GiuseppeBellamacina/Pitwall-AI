@@ -84,19 +84,19 @@ Per race the replayer does: `session_start` → drivers → wait for `processor_
 | Feature | Where |
 |---|---|
 | Race playlist in a loop (Monza, Imola, Monaco 2024 by default) with race card (GP, circuit, local date and time, weather, laps) and countdown, F1 start lights, waving chequered flag, winner screen (podium, fastest lap, next race) | `replayer`, `web/src/RaceScreens.tsx` |
-| Real 3D world (satellite, terrain, buildings, woods, named corners) plus generated grandstands, pit boxes, gantry and kerbs. The road is level across and the terrain around it is shaped to it (no road sinking into a hillside); buildings sit on the lowest ground of their footprint and overlapping footprints are merged | `geo`, `web/src/scene3d.ts` |
-| Graphics presets. *Alta*: shadows, 384² terrain mesh, asphalt texture, guard rails, light poles that glow at dusk, mixed conifers/broadleaves with trunks. *Leggera* (automatic on weak clients): no shadows, 192² mesh, small textures, 2500 cone trees | `web/src/Track3D.tsx`, `web/src/scene3d.ts` |
-| Cars follow the terrain: pitch on climbs and descents, roll on cross slopes, never below the asphalt | `web/src/scene3d.ts` (`tilt`), `Track3D.tsx` |
-| Automatic camera director: chase, onboard, trackside, helicopter, tracking shot | `web/src/Track3D.tsx` |
-| Click a driver (in the standings or on the 3D car) to follow; click again or `Esc` to return to the free camera | `web/src/App.tsx` |
-| Onboard HUD: speed, gear, pedals, DRS, delta to best lap | `web/src/Hud.tsx`, `gateway/ghost.ts` |
-| Best-lap ghost car | `gateway/ghost.ts` |
-| Battle radar: gaps under 1 s highlighted in the standings and in 3D, and narrated in the commentary | `web/src/strategy.ts`, `spark-stream/strategy.py` |
+| Real 3D world (satellite, terrain, buildings, woods, named corners) plus generated grandstands, pit boxes, gantry and kerbs. The road is level across and the terrain around it is shaped to it (no road sinking into a hillside); buildings sit on the lowest ground of their footprint and overlapping footprints are merged | `geo`, `web/src/scene/` |
+| Graphics presets. *Alta*: shadows, 384² terrain mesh, asphalt texture, guard rails, light poles that glow at dusk, mixed conifers/broadleaves with trunks. *Leggera* (automatic on weak clients): no shadows, 192² mesh, small textures, 2500 cone trees | `web/src/track3d/`, `web/src/scene/` |
+| Cars follow the terrain: pitch on climbs and descents, roll on cross slopes, never below the asphalt | `web/src/scene/ground.ts` (`tilt`), `web/src/track3d/Track3D.tsx` |
+| Automatic camera director: chase, onboard, trackside, helicopter, tracking shot | `web/src/track3d/` |
+| Click a driver (in the standings or on the 3D car) to follow; click again or `Esc` to return to the free camera | `web/src/hooks/useVoice.ts` |
+| Onboard HUD: speed, gear, pedals, DRS, delta to best lap | `web/src/components/Hud.tsx`, `gateway/src/state/ghost.ts` |
+| Best-lap ghost car | `gateway/src/state/ghost.ts` |
+| Battle radar: gaps under 1 s highlighted in the standings and in 3D, and narrated in the commentary | `web/src/lib/strategy.ts`, `spark-stream/streaming/strategy.py` |
 | "Box now?": where the driver rejoins if they pit now (real pit loss, with safety car and virtual safety car values) | `web/src/PitSim.tsx` |
-| Predicted finish (projection from pace, degradation and remaining stops) | `web/src/strategy.ts` |
+| Predicted finish (projection from pace, degradation and remaining stops) | `web/src/lib/strategy.ts` |
 | Real astronomical sun for the race location and time, rain from weather data | `web/src/sun.ts` |
-| Commentary overlay and Italian voice: lines queue behind the one being spoken (one waiting at most), playback at `VOICE_RATE` | `tts`, `web/src/App.tsx` |
-| Everything of a race (cars, teams, selection, lap chart) is dropped at the next race | `web/src/Track3D.tsx`, `App.tsx`, `LapChart.tsx` |
+| Commentary overlay and Italian voice: lines queue behind the one being spoken (one waiting at most), playback at `VOICE_RATE` | `tts`, `web/src/hooks/useVoice.ts` |
+| Everything of a race (cars, teams, selection, lap chart) is dropped at the next race | `web/src/track3d/`, `App.tsx`, `LapChart.tsx` |
 
 ## Design patterns (where to find them)
 
@@ -105,14 +105,14 @@ Per race the replayer does: `session_start` → drivers → wait for `processor_
 | **Event-driven / Pub-Sub** | No service calls another directly: everything goes through Kafka. |
 | **Choreography + handshake** | The race lifecycle on `f1.session`: each service reacts to `session_start` / `race_start` / `session_end` on its own; Spark replies `processor_ready` before the replayer starts the race. |
 | **Event Sourcing / Replay** | The race is a log. `commentator`, `engineer` and `gateway` rebuild their state by re-reading topics from the beginning. |
-| **Adapter / Anti-Corruption Layer** | `replayer/main.py` → `timing_events()`:<br>• `date` becomes the moment the data is known (a lap, at lap end);<br>• `"+1 LAP"` becomes `null`. |
+| **Adapter / Anti-Corruption Layer** | `replayer/replayer/adapter.py` → `timing_events()`:<br>• `date` becomes the moment the data is known (a lap, at lap end);<br>• `"+1 LAP"` becomes `null`. |
 | **CQRS + Materialized View** | Writes go to Kafka. Live reads come from in-memory views (`tools.STATE`, `view` in the gateway), historical reads from ES. |
 | **Pipes & Filters** | replayer → spark → commentator → gateway: each stage does one thing. |
-| **Request-Reply over messaging** | `/api/ask` → `f1.questions` → `f1.answers`, with a correlation id (`gateway/index.ts`). |
+| **Request-Reply over messaging** | `/api/ask` → `f1.questions` → `f1.answers`, with a correlation id (`gateway/src/http/ask.ts`). |
 | **Competing Consumers** | `engineer` uses a shared consumer group: `docker compose up -d --scale engineer=2`. |
-| **Circuit Breaker + Fallback** | `commentator/main.py` → `Breaker`: after 3 errors it switches to template commentary and retries after 30 s. |
+| **Circuit Breaker + Fallback** | `commentator/commentator/llm.py` → `Breaker`: after 3 errors it switches to template commentary and retries after 30 s. |
 | **Throttling / Conflation** | Template commentary is emitted at most every `COMMENTARY_EVERY` seconds, covering only the 3 most important events. The gateway sends only the latest position per driver, every 200 ms. |
-| **Backpressure / pacing** | LLM commentary is paced by the voice: `Speaker` (`commentator/main.py`) learns from `f1.audio` when the audio ends and releases the next batch just before, so lines never pile up and the LLM + TTS latency is hidden. |
+| **Backpressure / pacing** | LLM commentary is paced by the voice: `Speaker` (`commentator/commentator/speaker.py`) learns from `f1.audio` when the audio ends and releases the next batch just before, so lines never pile up and the LLM + TTS latency is hidden. |
 | **Gate** | The replayer holds each race until a UI is connected (`/ui`) and counts down only after Spark is warm (`countdown` event). |
 | **Dead Letter Queue** | Spark and the commentator send invalid messages to `f1.dlq`, which is also indexed in ES. |
 | **API Gateway / BFF** | `gateway` is the browser's only entry point, including to `geo` and `tts` (proxy). |
@@ -230,7 +230,7 @@ The first start is slow because:
 | `COMMENTARY_LLM` | `false` | `true`: the LLM summarizes the events that piled up while the previous line was spoken, paced by the voice (requires `-GPU`). |
 | `LLM_TIMEOUT` | `60` | Seconds before an LLM call is abandoned (the circuit breaker then falls back to templates). |
 | `COMMENTARY_BATCH` | `6` | LLM mode: max events summarized per line. |
-| `VOICE_RATE` | `1.15` | Playback speed of the voice in the UI (`VOICE_RATE` in `App.tsx`), used to time the next line. |
+| `VOICE_RATE` | `1.15` | Playback speed of the voice in the UI (`VOICE_RATE` in `web/src/hooks/useVoice.ts`), used to time the next line. |
 | `TTS_EXAGGERATION` | `0.7` | Chatterbox voice tone (`-GPU` only): 0.3 flat, 0.9 emphatic. |
 | `UI_BIND` / `UI_PORT` | `0.0.0.0` / `3000` | Where the UI listens: the only port clients need. |
 | `ADMIN_BIND` | `127.0.0.1` | Kafka UI, Kibana, Elasticsearch: server-only by default; `0.0.0.0` on a trusted LAN. |
@@ -291,13 +291,17 @@ data/                      OpenF1 cache (jsonl.gz, one folder per session), crea
 docs/                      Italian technical documentation (docs.tex)
 voices/                    any .wav here is cloned by Chatterbox (see voices/README.txt)
 services/
-  replayer/                download + adapter + replay + race lifecycle (gate, countdown)
-  spark-stream/            job.py (Spark queries) + strategy.py (pure, testable logic)
-  commentator/             main.py (commentary/engineer roles, breaker, Speaker pacing) + tools.py + prompts.py; tests/
-  geo/                     georeferencing + 3D scene (OSM, satellite, terrain)
-  tts/                     commentary voice (Piper / Chatterbox), pronunciation, numbers; tests/
-  gateway/                 index.ts (Bun) + ghost.ts + multi-stage Dockerfile that builds the UI
-  web/                     React: Tower, Track3D + scene3d, TrackMap, RaceScreens, Hud, PitSim, LapChart, Chat, strategy, sun
+  replayer/                main.py (entry) + replayer/: config, clock, openf1 (download + cache), adapter (ACL), race, conductor (lifecycle)
+  spark-stream/            main.py + streaming/: kafka_io, queries/ (telemetry, insights), processor (session switch), strategy (pure logic)
+  commentator/             main.py (loop of both roles) + commentator/: config, llm (breaker, warm-up), speaker, session, commentary, engineer,
+                           race_state (event-sourced view), tools (LLM tools), prompts/ (system, events, race_control, context)
+  geo/                     main.py + geo/: config, geometry, registration (FFT + ICP), sources/ (web, tiles, cache), terrain, buildings, trees, scene, server
+  tts/                     main.py + tts/: config, text/ (pronunciation, language), engines/ (piper, chatterbox, audio), synth, server
+  gateway/                 src/: config, state/ (store, lifecycle, apply, ghost), http/ (routes, ask, auth, proxy, validate), kafka/ (client, preload, consumer),
+                           ws, publishers, server, index + multi-stage Dockerfile that builds the UI
+  web/                     src/: App, components/ (Tower, Hud, Toolbar, MapView, ...), hooks/ (useLive, useVoice...), lib/, types/, scene/ (three.js builders),
+                           track3d/ (render loop: fleet, director, sky, environment), styles/ (one css per area)
+                           every Python service: tests/ mirror the modules; every service keeps a thin `main.py` entry point
   logstash/pipeline/       kafka-to-es.conf
   setup/                   topics.sh (topics, retention), es.sh (index template, ILM), kibana.sh + kibana-objects.ndjson (data views, dashboard)
 ```

@@ -5,3 +5,6 @@ extend-exclude = ["data", "**/.venv"]
 [lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
 ignore = ["E501", "E731"]  # long lines are the formatter's job; short lambdas are fine
+
+[lint.isort]
+known-first-party = ["replayer", "streaming", "tts", "commentator", "geo"]  # the packages of the services (each service folder is its own root)

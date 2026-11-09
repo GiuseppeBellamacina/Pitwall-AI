@@ -1,0 +1,168 @@
+/* ---------- loading and error states ---------- */
+/* F1 start lights: on one by one, then all out ("lights out"), looping */
+.lights {
+  display: flex;
+  gap: 10px;
+  padding: 10px 14px;
+  background: #0c0e11;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 2px #2b3038;
+}
+.lights i {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #3a0d0b;
+  box-shadow: inset 0 -3px 6px #0006;
+  animation: light 3s infinite;
+}
+.lights.small {
+  gap: 6px;
+  padding: 6px 9px;
+}
+.lights.small i {
+  width: 14px;
+  height: 14px;
+}
+@keyframes light {
+  0%,
+  8% {
+    background: #3a0d0b;
+    box-shadow: inset 0 -3px 6px #0006;
+  }
+  10%,
+  74% {
+    background: #ff2a1a;
+    box-shadow:
+      0 0 14px #ff2a1a99,
+      inset 0 -3px 6px #0004;
+  }
+  76%,
+  100% {
+    background: #3a0d0b;
+    box-shadow: inset 0 -3px 6px #0006;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lights i {
+    background: #b3261c;
+  }
+}
+
+.screen {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 24px;
+  text-align: center;
+}
+.screen-logo {
+  margin: 0 0 6px;
+  font: 700 34px / 1 var(--cond);
+  padding: 6px 14px;
+  background: var(--board);
+  color: var(--board-ink);
+  transform: skewX(-8deg);
+}
+.screen h1 {
+  margin: 0;
+  font: 700 26px var(--cond);
+}
+.screen-text {
+  max-width: 46ch;
+  color: var(--chalk-dim);
+}
+.screen-text p {
+  margin: 0 0 10px;
+}
+.screen-text ul {
+  text-align: left;
+  margin: 0 0 10px;
+  padding-left: 20px;
+}
+.screen-text li {
+  margin-bottom: 6px;
+}
+.screen-text code,
+.stage-wait code {
+  font-size: 0.92em;
+  background: var(--asphalt-3);
+  color: var(--chalk);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.screen-retry {
+  font: 500 15px var(--cond);
+  color: var(--chalk);
+}
+.screen-detail {
+  font-size: 12px;
+  opacity: 0.7;
+  word-break: break-word;
+}
+.screen-action,
+.banner button,
+.stage-msg button {
+  background: var(--board);
+  color: var(--board-ink);
+  border: 0;
+  border-radius: 5px;
+  padding: 8px 18px;
+  font: 700 16px var(--cond);
+}
+/* red flag (session suspended) for the error screens, drawn in CSS: pole + waving cloth */
+.screen-flag {
+  position: relative;
+  width: 84px;
+  height: 64px;
+}
+.screen-flag::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 0;
+  width: 4px;
+  height: 64px;
+  border-radius: 2px;
+  background: var(--chalk-dim);
+}
+.screen-flag::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  top: 2px;
+  width: 66px;
+  height: 40px;
+  border-radius: 2px 6px 6px 2px;
+  background: linear-gradient(100deg, #ff3b2e, #c81e14 45%, #ff3b2e 75%, #d8241a);
+  transform: skewY(-4deg);
+}
+.screen.error h1 {
+  color: var(--chalk);
+}
+
+/* connection lost after a successful start: non-blocking banner, last data stays visible */
+.banner {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  z-index: 10;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: calc(100% - 24px);
+  padding: 8px 10px 8px 16px;
+  background: #2a1d10;
+  border: 1px solid #ff9d3d;
+  border-radius: 6px;
+  font-size: 14px;
+  box-shadow: 0 6px 24px #0008;
+}
+.banner button {
+  padding: 4px 12px;
+  font-size: 14px;
+}

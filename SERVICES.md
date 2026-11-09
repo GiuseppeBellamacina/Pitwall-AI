@@ -184,14 +184,14 @@ Text is split into Italian/English segments (race-control messages left in Engli
 - tracks the race lifecycle (`session_start`, `countdown`, `race_start`, `session_end`): the snapshot, which also carries the last known position of every driver, includes `lifecycle` (session, phase `idle`/`prestart`/`racing`/`finished`, race card, start time, results, next race and its time, `serverNow` for clock-skew correction). A new snapshot is broadcast at `session_start`, a `lifecycle` message on the other events;
 - streams the fallback circuit trace (topic `track`, every 2 s while it grows), not only in the initial snapshot;
 - streams updates over WebSocket. For positions, telemetry and ghost it sends only the latest value per driver, every 200 ms (conflation);
-- computes the **ghost lap and live delta** (`ghost.ts`);
+- computes the **ghost lap and live delta** (`gateway/src/state/ghost.ts`);
 - exposes `/api/ask` (request-reply over Kafka), `/api/history` (Elasticsearch `f1-timing-*`, filtered by session), `/api/scene?session=K`, `/api/buildings.glb`, `/api/satellite*.jpg` (to `geo`) and `/api/audio` (to `tts`); versioned assets are served as immutable, so a remote client downloads them once;
 - compresses WebSocket messages (permessage-deflate) and the scene/GLB (gzip), for UIs opened over the internet;
 - optionally asks for a password (`BASIC_AUTH`) on every request, WebSocket included;
 - serves the built React UI.
 
 The UI (React + three.js) offers:
-- the race lifecycle screens (`RaceScreens.tsx`): "preparing" until the countdown is announced, then race card (GP and year, circuit and country, local date and time, weather, laps) with countdown; big F1 start lights (one per second in the last 5 s, all out with "Via!"); a waving chequered flag; then the winner screen in place of the map (winner, team, P2/P3, fastest lap, next race card, "Si parte tra N s"). The header shows place, local date and time and a weather chip. Timers use the gateway's `serverNow`; a page opened mid-race does not replay the start or finish animations;
+- the race lifecycle screens (`components/race/`): "preparing" until the countdown is announced, then race card (GP and year, circuit and country, local date and time, weather, laps) with countdown; big F1 start lights (one per second in the last 5 s, all out with "Via!"); a waving chequered flag; then the winner screen in place of the map (winner, team, P2/P3, fastest lap, next race card, "Si parte tra N s"). The header shows place, local date and time and a weather chip. Timers use the gateway's `serverNow`; a page opened mid-race does not replay the start or finish animations;
 - pit-wall style standings, with the "predicted finish" view;
 - the georeferenced 3D map or a 2D map (drawn from geo's circuit outline, with the gateway trace as fallback); the scene is refetched when the session changes;
 - an automatic camera director (chase, onboard, trackside, helicopter, tracking shot); cars follow the slope (pitch on climbs, roll on cross slopes) and rest on the asphalt;

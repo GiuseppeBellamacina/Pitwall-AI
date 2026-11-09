@@ -579,7 +579,7 @@ Per rendere la modalit\`a GPU il default di una macchina basta aggiungere al suo
 \code{COMMENTARY\_EVERY} & Secondi minimi tra due frasi di telecronaca.\\
 \code{COMMENTARY\_LLM} & \code{true}: l'LLM riassume gli eventi accumulati mentre la voce parla (richiede \code{-GPU}).\\
 \code{COMMENTARY\_BATCH} & Eventi riassunti per frase in modalit\`a LLM (default 6).\\
-\code{VOICE\_RATE} & Velocit\`a di riproduzione della voce (default 1,15); deve coincidere con la costante in \code{App.tsx}.\\
+\code{VOICE\_RATE} & Velocit\`a di riproduzione della voce (default 1,15); deve coincidere con la costante in \code{hooks/useVoice.ts}.\\
 \code{TTS\_EXAGGERATION} & Intensit\`a della voce Chatterbox (0,3--0,9, default 0,7).\\
 \code{UI\_BIND}, \code{UI\_PORT} & Indirizzo e porta della UI (default \code{0.0.0.0} e 3000): l'unica porta che serve ai client.\\
 \code{ADMIN\_BIND} & Indirizzo di Kafka UI, Kibana ed Elasticsearch (default \code{127.0.0.1}: solo dal server).\\
@@ -708,13 +708,13 @@ data/<session_key>/       cache: gara OpenF1, risposte OSM, tile, scena
 voices/                   voce di riferimento facoltativa per Chatterbox
 docs/docs.tex             questa documentazione
 services/
-  replayer/               download, adapter, merge k-way, replay
-  spark-stream/           job.py (query) + strategy.py (logica pura)
-  commentator/            main.py (ruoli, breaker, agent), tools.py, prompts.py
-  geo/                    georeferenziazione e scena 3D
-  tts/                    sintesi vocale (Piper / Chatterbox)
-  gateway/                index.ts (BFF), ghost.ts
-  web/src/                App, Tower, Track3D, scene3d, RaceScreens, Hud, PitSim, ...
+  replayer/               main.py + replayer/: openf1 (download), adapter (merge k-way), race, conductor
+  spark-stream/           main.py + streaming/: queries/, processor, strategy (logica pura)
+  commentator/            main.py + commentator/: llm (breaker), speaker, commentary, engineer, race_state, tools, prompts/
+  geo/                    main.py + geo/: registration (FFT + ICP), sources/, scene, server
+  tts/                    main.py + tts/: text/, engines/ (Piper / Chatterbox), synth, server
+  gateway/                src/: state/ (viste e ghost), http/, kafka/, ws, server (BFF)
+  web/src/                App, components/, hooks/, lib/, scene/ (three.js), track3d/, styles/
   logstash/pipeline/      kafka-to-es.conf
   setup/                  topics.sh, es.sh, kibana.sh
 \end{lstlisting}
