@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-PitWall AI: an endless-loop replay of real F1 races (OpenF1 data) through a Docker microservice pipeline on Kafka, with Spark strategy computation, LLM commentary/race-engineer, TTS voice and a React + three.js UI. Docs: [README.md](README.md) (architecture, config, demo), [SERVICES.md](SERVICES.md) (per-service rationale), [HANDOFF.md](HANDOFF.md) (status/decisions), `docs/docs.tex` (Italian technical doc). User-facing UI/commentary/voice are **intentionally Italian**; developer-facing text (code, comments, docs) is English.
+PitWall AI: an endless-loop replay of real F1 races (OpenF1 data) through a Docker microservice pipeline on Kafka, with Spark strategy computation, LLM commentary/race-engineer, TTS voice and a React + three.js UI. Docs: [README.md](README.md) (architecture, config, demo), [docs/SERVICES.md](docs/SERVICES.md) (per-service rationale). User-facing UI/commentary/voice are **intentionally Italian**; developer-facing text (code, comments, docs) is English.
 
 ## Commands
 

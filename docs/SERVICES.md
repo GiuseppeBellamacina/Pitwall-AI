@@ -2,7 +2,7 @@
 
 PitWall consists of **14 services** and **4 init jobs**, all in Docker. Services communicate almost exclusively through Kafka: none calls another directly, except the gateway, which proxies to `geo`, `tts` and Elasticsearch.
 
-The end-user UI, live commentary, voice and race-engineer answers are intentionally in Italian. The full Italian technical documentation is in `docs/docs.tex`.
+The end-user UI, live commentary, voice and race-engineer answers are intentionally in Italian.
 
 ```text
 OpenF1 ─► replayer ─► Kafka ─► spark-stream ─► Kafka ─► commentator / engineer ◄─► ollama
@@ -55,7 +55,7 @@ MultiViewer + OSM + Esri ─► geo ──┐
 ## kafka-ui
 **What.** Web interface (port 8080) to browse topics, messages and consumer group lag.
 
-**Why.** At the exam it shows concretely that data is flowing and consumers are keeping up.
+**Why.** It shows concretely that data is flowing and consumers are keeping up.
 
 ## replayer
 **What.**
@@ -107,7 +107,7 @@ MultiViewer + OSM + Esri ─► geo ──┐
 
    It also emits events: overtake, pit stop, new tyres, DRS-range battle, tyres dropping off. Output on `f1.insights` and `f1.events`; malformed messages go to `f1.dlq`.
 
-**Why.** It is the analytical core and the course's central technology. The logic lives in a pure Python function (`strategy.py`), testable without Spark; Spark provides distributed state, checkpoints and fault tolerance. The checkpoint is tied to the session: races loop and their dates go backwards, which an old watermark would treat as late data. Reading from the announcement time instead of `earliest` means the first batch no longer chews through the telemetry backlog of earlier races (before: 132 s from the first replayer message to the first insight).
+**Why.** It is the analytical core and the central technology of the pipeline. The logic lives in a pure Python function (`strategy.py`), testable without Spark; Spark provides distributed state, checkpoints and fault tolerance. The checkpoint is tied to the session: races loop and their dates go backwards, which an old watermark would treat as late data. Reading from the announcement time instead of `earliest` means the first batch no longer chews through the telemetry backlog of earlier races (before: 132 s from the first replayer message to the first insight).
 
 **Patterns:** Stream Processing, Stateful Processing, Dead Letter Queue, Pipes & Filters, Handshake.
 
@@ -163,7 +163,7 @@ Text is split into Italian/English segments (race-control messages left in Engli
 ## logstash
 **What.** Declarative pipeline that copies Kafka topics (including `f1.session`) into daily Elasticsearch indices (`f1.timing` → `f1-timing-YYYY.MM.dd`). `@timestamp` is the ingestion time, so daily indices and their retention follow the wall clock; the race time stays in `date`.
 
-**Why.** It is the course's ingestion tool. Moving data between systems is configuration, not application code. Daily indices turn retention into deleting whole indices.
+**Why.** It is the ingestion tool. Moving data between systems is configuration, not application code. Daily indices turn retention into deleting whole indices.
 
 ## elasticsearch / es-setup
 **What.** Elasticsearch is the queryable history store. `es-setup` creates an index template that maps all numbers as `double`, so a first integer value does not truncate later decimals, and the ILM policy `f1-retention` (attached by the template) that deletes indices after 2 days, since the playlist loops forever.

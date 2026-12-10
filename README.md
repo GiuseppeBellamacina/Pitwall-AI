@@ -11,11 +11,9 @@ It replays a playlist of real Grands Prix (OpenF1 data) in an endless loop throu
 - a local LLM (Ollama, `gemma4:e4b`) **commentates the race**, with a cloned or default voice, and **answers questions** using tools that read live data;
 - the system starts **only when everything is ready and a browser is on the UI**: nobody joins a race already in progress.
 
-The end-user UI, live commentary, voice and race-engineer answers are intentionally in Italian. The full Italian technical documentation is in `docs/docs.tex`.
+The end-user UI, live commentary, voice and race-engineer answers are intentionally in Italian.
 
-What each service does and why: **[SERVICES.md](SERVICES.md)**.
-
-Project for *Technologies for Advanced Programming* (UNICT, DMI).
+What each service does and why: **[docs/SERVICES.md](docs/SERVICES.md)**.
 
 ## Architecture
 
@@ -249,7 +247,7 @@ docker volume rm pitwall_kafka pitwall_spark-checkpoints pitwall_es   # the olla
 docker compose up -d
 ```
 
-## Exam demo (script)
+## Demo walkthrough
 
 1. **Data flowing.** Kafka UI shows the `f1.*` topics and consumer group lag.
 2. **Live UI.** "Preparing" while Spark warms up, then race card, 30 s countdown and start lights (the race waits for the browser), then cars move on the map, the timing tower updates (tyres, gaps, pit %) and the AI commentary scrolls. At the flag: winner screen and the next race.
@@ -289,7 +287,7 @@ In Git Bash (Windows), prefix `docker compose exec` commands that use absolute p
 docker-compose.yml  docker-compose.gpu.yml  .env.example
 start.ps1  replay.ps1  stop.ps1
 data/                      OpenF1 cache (jsonl.gz, one folder per session), created at the first start
-docs/                      Italian technical documentation (docs.tex)
+docs/                      Additional documentation (SERVICES.md: per-service rationale)
 voices/                    any .wav here is cloned by Chatterbox (see voices/README.txt)
 services/
   replayer/                main.py (entry) + replayer/: config, clock, openf1 (download + cache), adapter (ACL), race, conductor (lifecycle)

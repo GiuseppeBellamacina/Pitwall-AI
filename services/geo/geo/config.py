@@ -9,7 +9,7 @@ DATA = Path(os.getenv("DATA_DIR", "/data"))
 RACES = [x.strip() for x in os.getenv("RACES", "9590,9515,9523").split(",") if x.strip()]
 
 
-UA = {"User-Agent": "pitwall-tap-unict/1.0 (progetto universitario)"}
+UA = {"User-Agent": "pitwall-ai/1.0"}
 
 
 OVERPASS = [
